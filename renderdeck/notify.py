@@ -15,7 +15,7 @@ from . import __version__ as _VER
 from .config import load
 
 
-_UA = f"renderdeck/{_VER} (+https://github.com/williamjvest/renderdeck)"
+_UA = f"renderdeck/{_VER} (+https://github.com/Toldwell/renderdeck)"
 
 
 def push(title: str, message: str, priority: str = "default",

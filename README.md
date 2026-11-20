@@ -119,7 +119,7 @@ RENDERDECK_TOKEN=$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')
   server/renderdeck-server --bind 0.0.0.0 --port 8090
 
 # each render machine — macOS / Linux
-curl -fsSL https://raw.githubusercontent.com/williamjvest/renderdeck/main/install/bootstrap.sh \
+curl -fsSL https://raw.githubusercontent.com/Toldwell/renderdeck/main/install/bootstrap.sh \
   | bash -s -- --collector http://SERVER:8090 --token TOKEN
 
 # each render machine — Windows (PowerShell)

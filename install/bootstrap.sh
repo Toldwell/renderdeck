@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # renderdeck bootstrap — install the companion apps on a macOS or Linux machine.
 #
-#   curl -fsSL https://raw.githubusercontent.com/williamjvest/renderdeck/main/install/bootstrap.sh \
+#   curl -fsSL https://raw.githubusercontent.com/Toldwell/renderdeck/main/install/bootstrap.sh \
 #     | bash -s -- --collector http://HOST:8090 --token TOKEN
 #
 # Idempotent: safe to re-run to upgrade. Installs to ~/renderdeck, writes the
@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-COLLECTOR=""; TOKEN=""; MACHINE=""; REPO="https://github.com/williamjvest/renderdeck"
+COLLECTOR=""; TOKEN=""; MACHINE=""; REPO="https://github.com/Toldwell/renderdeck"
 DEST="$HOME/renderdeck"
 SUFFIX=""
 PBS_TAG="20260807"

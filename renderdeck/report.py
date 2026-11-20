@@ -16,7 +16,7 @@ from . import __version__ as _VER
 from .config import load
 
 
-_UA = f"renderdeck/{_VER} (+https://github.com/williamjvest/renderdeck)"
+_UA = f"renderdeck/{_VER} (+https://github.com/Toldwell/renderdeck)"
 
 
 def report(app: str, jobs: list[dict], cfg: dict | None = None, timeout: int = 8) -> bool:

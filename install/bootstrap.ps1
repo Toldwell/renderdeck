@@ -1,7 +1,7 @@
 ﻿<#
   renderdeck bootstrap - Windows.
 
-    irm https://raw.githubusercontent.com/williamjvest/renderdeck/main/install/bootstrap.ps1 | iex
+    irm https://raw.githubusercontent.com/Toldwell/renderdeck/main/install/bootstrap.ps1 | iex
   or, with arguments:
     .\bootstrap.ps1 -Collector http://HOST:8090 -Token TOKEN
 
@@ -15,7 +15,7 @@ param(
   [Parameter(Mandatory = $true)][string]$Token,
   [string]$Machine = "",
   [string]$Dest = "$HOME\renderdeck",
-  [string]$Repo = "https://github.com/williamjvest/renderdeck"
+  [string]$Repo = "https://github.com/Toldwell/renderdeck"
 )
 
 $ErrorActionPreference = "Stop"
