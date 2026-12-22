@@ -6,3 +6,7 @@ config.json
 server/assets/logo.svg
 server/assets/apple-touch-icon.png
 server/assets/icon-512.png
+server/assets/favicon.svg
+server/assets/favicon-32.png
+server/assets/favicon-16.png
+.logs/

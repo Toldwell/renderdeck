@@ -1,26 +1,54 @@
-# renderdeck
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/lockup-white.svg">
+    <img src="docs/lockup-black.svg" alt="Renderdeck" height="48">
+  </picture>
+</h1>
 
-One dashboard for every render queue on every machine.
+One page for every render on every machine: what is rendering, and when it will be done.
 
-After Effects and DaVinci Resolve both refuse to tell you when a render
-finishes. AE's post-render actions can only Import / Import & Replace Usage /
-Set Proxy — there is no "run a command". Resolve has no hook at all. So every
-shop ends up with a per-app, per-platform commercial tool, or nothing.
-
-renderdeck is the missing layer: small **companion apps** on each machine that
-speak one job model to one server.
+It follows DaVinci Resolve, After Effects, Blender (through [Baku](#blender-through-baku)) and long
+jobs run by scripts or coding agents, on macOS, Windows and Linux. Small watchers on each machine
+report to one small server. There are no accounts and nothing to sign up for, and it needs only Python.
 
 ```
- ┌─ Mac: Resolve ──┐
- ┌─ Mac: AE panel ─┤   HTTPS POST      ┌──────────────┐
- ┌─ PC:  AE seq ───┼──────────────────▶│ renderdeck   │──▶ dashboard
- └─ PC:  Resolve ──┘   common model    │   server     │──▶ history
-                                       └──────────────┘
+ Edit bay:     Resolve, After Effects ──┐
+ Workstation:  Blender (Baku) ──────────┼──▶ Renderdeck server ──▶ dashboard and side panel
+ Render box:   scripted jobs ───────────┘                     └──▶ history
 ```
 
-**No agents, no daemons you have to babysit, no accounts.** A companion app is a
-single Python file with a JSON config next to it. If a machine can run Python
-and reach the server, it can report.
+## Set it up
+
+You need one computer that is always on and that the others can reach over a private network. A
+spare Mac or a Raspberry Pi on your LAN is fine.
+
+**1. Start the server** and keep the token it uses:
+
+```bash
+git clone https://github.com/Toldwell/renderdeck && cd renderdeck
+export RENDERDECK_TOKEN=$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))'); echo "$RENDERDECK_TOKEN"
+server/renderdeck-server --bind 0.0.0.0 --port 8090
+```
+
+**2. On each render machine**, with your server's address and that token:
+
+```bash
+# macOS or Linux
+curl -fsSL https://raw.githubusercontent.com/Toldwell/renderdeck/main/install/bootstrap.sh \
+  | bash -s -- --collector http://SERVER:8090 --token TOKEN
+
+# Windows, in PowerShell, from a copy of this repo
+.\install\bootstrap.ps1 -Collector http://SERVER:8090 -Token TOKEN
+```
+
+It finds the programs you have and sets up a watcher for each, which starts again after a reboot.
+
+**3. Open** `http://SERVER:8090`. For Resolve, also set Preferences > System > General > External
+scripting using = Local.
+
+Don't put the server on the public internet: anyone who can open the page can read it, and there is no
+TLS. [DEPLOYMENT.md](DEPLOYMENT.md) covers running it as a service, updating many machines at once,
+machines that can't reach the server, and undoing an update.
 
 ## Why push, not poll
 
@@ -51,6 +79,9 @@ Where a watcher genuinely cannot know, it says so instead of guessing.
 | `watchers/renderdeck-ae-sequence` | AE image-sequence renders: progress, completion, stalls, **missing frames** |
 | `watchers/renderdeck-ae-startup.jsx` | AE startup script — automatically publishes the render queue for the watcher |
 | `watchers/renderdeck-ae-panel.jsx` | Legacy/manual ScriptUI fallback |
+| `watchers/renderdeck-baku` | Blender renders made with Baku |
+| `watchers/renderdeck-relay` | reports over SSH for a machine that can't reach the server |
+| `install/fleet` | watcher version and last report for every machine; installs and updates them |
 | `install/setup.py` | writes the config |
 | `install/bootstrap.sh` | one-command install (macOS/Linux) |
 | `install/migrate-snapshot-pk.py` | one-time DB migration for pre-v0.2 servers |
@@ -90,6 +121,30 @@ on every queued item, so you don't have to remember to enable it — it just has
 to be set before the item starts, since AE rejects settings changes on an
 in-flight render.
 
+## Blender, through Baku
+
+`renderdeck-baku` follows renders made with Baku, which runs headless Blender sessions. Plain Blender
+isn't covered. What it can show depends on how the render was started:
+
+| Render | What you see |
+|---|---|
+| `render.sequence` as a background job | Finished frames of the total, counted in the output folder, with an estimate |
+| `ba render.sequence` in a terminal or script, naming an absolute folder and a frame range | The same |
+| A sequence started another way and waited on | That it is rendering; its frames are known once it ends |
+| A single frame | That it is rendering, after 10 seconds |
+
+It only asks running sessions for their status. It never starts one, opens a file or takes a GPU slot,
+and it sends no notifications. Sessions named `test-...` are left out.
+
+## Agent jobs
+
+Anything that runs long jobs can report them as app `Agent`: a render script, a queue, or a tool that
+supervises jobs for coding agents. Send the job model below to `POST /api/report`. Agent jobs are
+listed everywhere but not counted as active renders.
+
+If the job starts a render that another watcher also sees, list that render's id in `covers`. The two
+are then shown as one, with the job's stages around the render's frames.
+
 ## Job model
 
 Every watcher emits exactly this, so notification, history and UI are written once:
@@ -115,8 +170,9 @@ watchers and servers ignore them:
 | `covers` | ids of other apps' jobs on the same machine that this job is running |
 | `source` | short program name; defaults from the reporting app |
 
-Report supervised scripts as app `Agent`. They are listed on the dashboard and
-panel, but not counted as active renders.
+When a job sends a percent but no `eta_s`, the server works one out from how the percent has moved.
+It appears only after at least a minute and 5% of steady progress, and goes away if progress changes
+speed or stops. Finish times on the dashboard and panel are always estimates.
 
 AE's GUI Render Queue blocks ExtendScript `scheduleTask` callbacks while a
 render owns the main thread. The startup publisher therefore writes **queued**
@@ -128,26 +184,6 @@ terminal state. A render that began before the publisher captured its queued
 metadata cannot be reconstructed safely from process state alone.
 `percent` may be `null` when an app cannot honestly report it.
 
-## Quick start
-
-```bash
-# server (anywhere the machines can reach)
-RENDERDECK_TOKEN=$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))') \
-  server/renderdeck-server --bind 0.0.0.0 --port 8090
-
-# each render machine — macOS / Linux
-curl -fsSL https://raw.githubusercontent.com/Toldwell/renderdeck/main/install/bootstrap.sh \
-  | bash -s -- --collector http://SERVER:8090 --token TOKEN
-
-# each render machine — Windows (PowerShell)
-.\install\bootstrap.ps1 -Collector http://SERVER:8090 -Token TOKEN
-python3 watchers/renderdeck-resolve                 # Resolve
-python3 watchers/renderdeck-ae-sequence --dir /out/seq --expect 13404 --fps 24
-```
-
-Resolve additionally needs **Preferences → System → General → External scripting
-using = Local**.
-
 ## Server endpoints
 
 | | |
@@ -157,7 +193,7 @@ using = Local**.
 | `GET /api/state` | combined JSON |
 | `GET /healthz` | liveness |
 | `GET /` | dashboard |
-| `GET /panel` | narrow live view for an app's side panel: running jobs, then recent ones |
+| `GET /panel` | narrow live view for an app's side panel; follows the system's light or dark setting |
 
 ## Notifications
 
@@ -167,7 +203,7 @@ still get the dashboard.
 
 ## Status
 
-**v0.3.0 — early, but in daily use** across three machines and two programs.
+**v0.4.0 — early, but in daily use** on several Macs and a Windows PC.
 
 ### Known gaps
 
@@ -178,7 +214,7 @@ optimistic README.
 |---|---|
 | **Movie-file progress unvalidated** | Image-sequence progress is proven frame-for-frame against a real 13,404-frame render. The ProRes/H.264 path parses AE's per-frame log and is written to the documented format, but **has never parsed a real one** — only a synthetic fixture. First live movie render either confirms it or needs a regex tweak. |
 | **Not packaged** | "Companion app" means a Python file plus a JSON config. The installer vendors its own checksum-verified interpreter, so it *is* one command — but it is not a signed, double-clickable `.app`/`.exe`. |
-| **One shared bearer token, plain HTTP** | Fine on a tailnet. **Do not expose the server publicly.** No TLS, no per-machine tokens, no rotation mechanism beyond editing the config. |
+| **One shared bearer token, plain HTTP** | Fine on a private network. **Do not expose the server publicly.** No TLS, no per-machine tokens, no rotation mechanism beyond editing the config. |
 | **AE reports no percent from the panel alone** | Adobe exposes no per-item progress to scripting. Percent comes from counting frames (sequences) or parsing the log (movies); with neither, the bar is honestly empty. |
 | **Resolve requires Studio** | The free version has no scripting API. The watcher degrades to a heartbeat rather than failing, but it cannot see jobs. |
 | **Windows installer is less travelled** | `bootstrap.ps1` parses clean against the real Windows PowerShell parser and the Task Scheduler path is in daily use, but the full script has had fewer end-to-end runs than the shell one. |
@@ -218,15 +254,15 @@ History identifies the reporting program as **Resolve** or **AE**. This matters
 on machines running both applications and prevents same-named outputs from
 looking like duplicate records from one queue.
 
-## Deployment
+## Design
 
-This repo is the software. For the Toldwell estate — which host runs what,
-how to push a change, and what is outstanding — see [DEPLOYMENT.md](DEPLOYMENT.md).
+Colors, type and states are in [docs/DESIGN.md](docs/DESIGN.md). To use your own logo, add
+`server/assets/logo.svg`; the same goes for the icons beside it.
 
 ## Credits
 
-Stall detection by percentage plateau, and the dashboard layout, are adapted
-from [Fobdor/ResolveRenderMonitor](https://github.com/Fobdor/ResolveRenderMonitor) (MIT).
+Stall detection by percentage plateau is adapted from [Fobdor/ResolveRenderMonitor](https://github.com/Fobdor/ResolveRenderMonitor) (MIT).
+The side panel's colors follow OpenCode Desktop (MIT), and it uses [Inter](https://github.com/rsms/inter) (SIL OFL 1.1).
 
 ## License
 
