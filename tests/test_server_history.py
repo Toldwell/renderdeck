@@ -29,14 +29,14 @@ class ServerHistoryTest(unittest.TestCase):
     def test_report_validation_bounds_untrusted_fields(self) -> None:
         server = load_server()
         machine, app, jobs = server.normalize_report({
-            "machine": "edit-03",
+            "machine": "studio-a",
             "app": "DaVinci Resolve",
             "jobs": [{"id": "abc", "name": "Client.mov", "state": "rendering",
                       "percent": 42.5, "elapsed_s": 10, "output": "/tmp/Client.mov",
                       "error": None}],
         })
         self.assertEqual((machine, app, jobs[0]["percent"]),
-                         ("edit-03", "DaVinci Resolve", 42.5))
+                         ("studio-a", "DaVinci Resolve", 42.5))
 
         bad_reports = [
             {"machine": "", "app": "Resolve", "jobs": []},
@@ -59,7 +59,7 @@ class ServerHistoryTest(unittest.TestCase):
     def test_queued_is_a_valid_nonterminal_state(self) -> None:
         server = load_server()
         _, _, jobs = server.normalize_report({
-            "machine": "windows-01", "app": "After Effects",
+            "machine": "studio-b", "app": "After Effects",
             "jobs": [{"id": "rq1", "name": "Master", "state": "queued"}],
         })
         self.assertEqual(jobs[0]["state"], "queued")
@@ -71,11 +71,11 @@ class ServerHistoryTest(unittest.TestCase):
             server.DB = str(Path(tmp) / "state.db")
             base = {"id": "abc", "state": "complete", "elapsed_s": 5,
                     "output": "/tmp/client.mov", "error": None}
-            server.record("edit-03", "DaVinci Resolve", [{**base, "name": "Job 1"}])
+            server.record("studio-a", "DaVinci Resolve", [{**base, "name": "Job 1"}])
             with sqlite3.connect(server.DB) as db:
                 first_ts = db.execute("SELECT ts FROM history").fetchone()[0]
 
-            server.record("edit-03", "DaVinci Resolve",
+            server.record("studio-a", "DaVinci Resolve",
                           [{**base, "name": "client.mov", "elapsed_s": 6}])
             with sqlite3.connect(server.DB) as db:
                 rows = db.execute("SELECT name,elapsed_s,ts FROM history").fetchall()

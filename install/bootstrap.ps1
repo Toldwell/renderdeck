@@ -5,20 +5,27 @@
   or, with arguments:
     .\bootstrap.ps1 -Collector http://HOST:8090 -Token TOKEN
 
-  Idempotent: re-run to upgrade. Installs to $HOME\renderdeck, writes the
+  To update a machine that is already set up, keeping its config:
+    .\bootstrap.ps1 -Upgrade
+
+  The previous copy is kept at $HOME\renderdeck.previous. Installs to $HOME\renderdeck, writes the
   config, and registers a scheduled task per program so the watchers come back
   after a reboot.
 #>
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory = $true)][string]$Collector,
-  [Parameter(Mandatory = $true)][string]$Token,
+  [string]$Collector = "",
+  [string]$Token = $env:RENDERDECK_TOKEN,
+  [switch]$Upgrade,
   [string]$Machine = "",
   [string]$Dest = "$HOME\renderdeck",
   [string]$Repo = "https://github.com/Toldwell/renderdeck"
 )
 
 $ErrorActionPreference = "Stop"
+$config = if ($env:RENDERDECK_CONFIG) { $env:RENDERDECK_CONFIG } else { "$env:APPDATA\renderdeck\config.json" }
+if ($Upgrade) { if (-not (Test-Path $config)) { throw "nothing to upgrade: no config at $config" } }
+elseif (-not $Collector -or -not $Token) { throw "need -Collector and -Token (or -Upgrade)" }
 
 function Find-Python {
   # Probe by IMPORTING, not by presence. A python on PATH that can't do ssl or
@@ -88,14 +95,21 @@ tar -xzf "$tmp\rd.tgz" -C $tmp
 if (-not (Test-Path "$tmp\renderdeck-main\install\setup.py")) {
   Remove-Item $tmp -Recurse -Force; throw "downloaded archive doesn't look like renderdeck"
 }
-if (Test-Path $Dest) { Remove-Item $Dest -Recurse -Force }
+if (Test-Path $Dest) {
+  Remove-Item "$Dest.previous" -Recurse -Force -EA SilentlyContinue
+  Copy-Item $Dest "$Dest.previous" -Recurse
+  Remove-Item $Dest -Recurse -Force
+}
 Move-Item "$tmp\renderdeck-main" $Dest
 Remove-Item $tmp -Recurse -Force
 
-Write-Host "==> writing config"
-$args = @("$Dest\install\setup.py", "--collector", $Collector, "--token", $Token)
-if ($Machine) { $args += @("--machine", $Machine) }
-& $py @args
+if ($Upgrade) { Write-Host "==> keeping config: $config" }
+else {
+  Write-Host "==> writing config"
+  $setup = @("$Dest\install\setup.py", "--collector", $Collector, "--token", $Token)
+  if ($Machine) { $setup += @("--machine", $Machine) }
+  & $py @setup
+}
 
 # Only register a watcher for a program that is actually installed.
 $haveAe      = Test-Path "$env:PROGRAMFILES\Adobe\Adobe After Effects*"

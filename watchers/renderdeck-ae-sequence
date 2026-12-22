@@ -3,7 +3,7 @@
 ae-sequence-watch — truthful progress + completion for After Effects image-
 sequence renders.
 
-WHY THIS EXISTS (2026-08-08). A finished 9:18 render on windows-01 was reported as
+WHY THIS EXISTS (2026-08-08). A finished 9:18 render was reported as
 "dead" — twice — because the only signals in play were "AfterFX is still
 running" and "nothing has been written for 17 hours". Neither one can tell you
 whether a render finished or hung:

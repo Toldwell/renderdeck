@@ -101,6 +101,23 @@ Every watcher emits exactly this, so notification, history and UI are written on
 
 `state` ∈ `queued | rendering | complete | failed | cancelled | stalled`.
 
+An adapter that knows more can add any of these. All are optional, and older
+watchers and servers ignore them:
+
+| Field | Meaning |
+|---|---|
+| `stage`, `detail` | what it is doing (`Encoding`) and which item (`2 of 4: Trailer`) |
+| `frames_done`, `frames_total` | counted frames |
+| `eta_s` | estimated seconds left |
+| `progress_age_s` | age of `percent`, when relaying another program's number |
+| `quiet_s` | seconds since the job last wrote anything |
+| `ended_at` | when it really ended (epoch); history uses it instead of receipt time |
+| `covers` | ids of other apps' jobs on the same machine that this job is running |
+| `source` | short program name; defaults from the reporting app |
+
+Report supervised scripts as app `Agent`. They are listed on the dashboard and
+panel, but not counted as active renders.
+
 AE's GUI Render Queue blocks ExtendScript `scheduleTask` callbacks while a
 render owns the main thread. The startup publisher therefore writes **queued**
 items, output paths, and expected frame counts before rendering begins. The
@@ -140,6 +157,7 @@ using = Local**.
 | `GET /api/state` | combined JSON |
 | `GET /healthz` | liveness |
 | `GET /` | dashboard |
+| `GET /panel` | narrow live view for an app's side panel: running jobs, then recent ones |
 
 ## Notifications
 
@@ -182,7 +200,8 @@ present in the current project's Render Queue are reported to the server on the
 first poll (without re-sending completion notifications). Jobs removed from
 Resolve before the watcher sees them cannot be reconstructed retroactively.
 
-The time shown in history is the server's **terminal-report receipt time** —
+Unless an adapter sends `ended_at`, the time shown in history is the server's
+**terminal-report receipt time** —
 effectively the finish time for a job monitored live. It is not the render's
 start time. For an older terminal job recovered from Resolve's current queue,
 the time is when renderdeck imported it; Resolve does not expose the original

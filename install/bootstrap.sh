@@ -4,13 +4,20 @@
 #   curl -fsSL https://raw.githubusercontent.com/Toldwell/renderdeck/main/install/bootstrap.sh \
 #     | bash -s -- --collector http://HOST:8090 --token TOKEN
 #
-# Idempotent: safe to re-run to upgrade. Installs to ~/renderdeck, writes the
+# Safe to re-run. To update a machine that is already set up, keeping its config:
+#
+#     ... | bash -s -- --upgrade
+#
+# Only watchers for programs found here are installed; --only ae,resolve,baku,relay picks
+# them by hand. The previous copy is kept at ~/renderdeck.previous.
+#
+# Installs to ~/renderdeck, writes the
 # config, and registers per-program services so the watchers come back after a
 # reboot (launchd on macOS, systemd --user on Linux).
 
 set -euo pipefail
 
-COLLECTOR=""; TOKEN=""; MACHINE=""; REPO="https://github.com/Toldwell/renderdeck"
+COLLECTOR=""; TOKEN="${RENDERDECK_TOKEN:-}"; MACHINE=""; UPGRADE=""; ONLY=""; SRC=""; REPO="https://github.com/Toldwell/renderdeck"
 DEST="$HOME/renderdeck"
 SUFFIX=""
 PBS_TAG="20260807"
@@ -21,11 +28,19 @@ while [ $# -gt 0 ]; do
     --collector) COLLECTOR="$2"; shift 2 ;;
     --token)     TOKEN="$2";     shift 2 ;;
     --machine)   MACHINE="$2";   shift 2 ;;
+    --upgrade)   UPGRADE=1;      shift ;;
+    --only)      ONLY=",$2,";    shift 2 ;;
+    --src)       SRC="$2";       shift 2 ;;   # install this checkout instead of downloading
     --dest)      DEST="$2";      shift 2 ;;   # non-default dest gets its own service label
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$COLLECTOR" ] && [ -n "$TOKEN" ] || { echo "need --collector and --token" >&2; exit 2; }
+CONFIG="${RENDERDECK_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/renderdeck/config.json}"
+if [ -n "$UPGRADE" ]; then
+  [ -f "$CONFIG" ] || { echo "nothing to upgrade: no config at $CONFIG" >&2; exit 2; }
+else
+  [ -n "$COLLECTOR" ] && [ -n "$TOKEN" ] || { echo "need --collector and --token (or --upgrade)" >&2; exit 2; }
+fi
 # A --dest install must not reuse the default service labels, or a test run
 # silently repoints the real watchers at the throwaway copy. Learned live.
 [ "$DEST" = "$HOME/renderdeck" ] || SUFFIX="-$(basename "$DEST")"
@@ -34,7 +49,7 @@ done
 # a SHIM: without Xcode command line tools it prints "No developer tools were
 # found, requesting install" and pops a GUI dialog. It looks present, resolves
 # on PATH, and does nothing. Verified on a Resolve Studio edit bay with no dev
-# tools and no Homebrew -- the single most common state for a工作 render machine.
+# tools and no Homebrew -- the single most common state for a working render machine.
 PY=""
 if command -v python3 >/dev/null 2>&1 && python3 -c 'import ssl,sqlite3' >/dev/null 2>&1; then
   PY=$(command -v python3)
@@ -93,33 +108,35 @@ fi
 echo "==> python: $("$PY" -V 2>&1)  ($PY)"
 
 echo "==> fetching renderdeck into $DEST"
-# git is NOT assumed. On a fresh Mac without Xcode command line tools, `git`
-# is a stub that pops a GUI installer and hangs a piped script forever -- the
-# single most likely way this install dies on an edit bay machine. Tarball via
-# curl is the default; git is only used when a real one already exists.
-if command -v git >/dev/null 2>&1 && git --version >/dev/null 2>&1; then
-  if [ -d "$DEST/.git" ]; then
-    git -C "$DEST" pull --ff-only --quiet
-  else
-    rm -rf "$DEST"; git clone --depth 1 --quiet "$REPO" "$DEST"
-  fi
+# A tarball over curl, never git. On a fresh Mac without Xcode command line tools, `git` is a
+# stub that pops a GUI installer and hangs a piped script forever. It also keeps an update
+# independent of whatever history an earlier git install had.
+if [ -d "$DEST/.git" ] && [ -n "$(git -C "$DEST" status --porcelain 2>/dev/null)" ]; then
+  echo "$DEST has local changes; commit or move them first" >&2; exit 1
+fi
+TMP=$(mktemp -d)
+if [ -n "$SRC" ]; then
+  mkdir -p "$TMP/x/renderdeck-main" && tar -C "$SRC" --exclude .git -cf - . | tar -C "$TMP/x/renderdeck-main" -xf -
 else
-  echo "    (no usable git — downloading tarball)"
-  TMP=$(mktemp -d)
   curl -fsSL "$REPO/archive/refs/heads/main.tar.gz" -o "$TMP/rd.tgz"
   mkdir -p "$TMP/x" && tar -xzf "$TMP/rd.tgz" -C "$TMP/x"
-  # Prove the archive is what we think before destroying the existing install.
-  [ -f "$TMP/x/renderdeck-main/install/setup.py" ] || {
-    rm -rf "$TMP"; echo "downloaded archive doesn't look like renderdeck" >&2; exit 1; }
-  rm -rf "$DEST"; mkdir -p "$(dirname "$DEST")"
-  mv "$TMP/x/renderdeck-main" "$DEST"
-  rm -rf "$TMP"
 fi
+# Prove the archive is what we think before replacing the existing install.
+[ -f "$TMP/x/renderdeck-main/install/setup.py" ] || {
+  rm -rf "$TMP"; echo "downloaded archive doesn't look like renderdeck" >&2; exit 1; }
+mkdir -p "$(dirname "$DEST")"
+if [ -d "$DEST" ]; then rm -rf "$DEST.previous"; mv "$DEST" "$DEST.previous"; fi
+mv "$TMP/x/renderdeck-main" "$DEST"
+rm -rf "$TMP"
 [ -f "$DEST/install/setup.py" ] || { echo "fetch failed: $DEST looks wrong" >&2; exit 1; }
 
-echo "==> writing config"
-"$PY" "$DEST/install/setup.py" --collector "$COLLECTOR" --token "$TOKEN" \
-  ${MACHINE:+--machine "$MACHINE"}
+if [ -n "$UPGRADE" ]; then
+  echo "==> keeping config: $CONFIG"
+else
+  echo "==> writing config"
+  "$PY" "$DEST/install/setup.py" --collector "$COLLECTOR" --token "$TOKEN" \
+    ${MACHINE:+--machine "$MACHINE"}
+fi
 
 mkdir -p "$HOME/.local/share/renderdeck"
 
@@ -162,26 +179,28 @@ UNIT
   echo "    systemd --user: renderdeck-$name$SUFFIX"
 }
 
-# Only install a watcher for a program that is actually here. edit-04 reported
-# "After Effects: idle" for months' worth of dashboard real estate despite
-# having no AE installed — a monitor for absent software is noise that trains
-# you to ignore the panel.
-have_ae()      { ls -d /Applications/Adobe*After*Effects* >/dev/null 2>&1 || \
-                 [ -d "/opt/Adobe" ]; }
-have_resolve() { [ -d "/Applications/DaVinci Resolve" ] || [ -d "/opt/resolve" ]; }
+# Only install a watcher for a program that is actually here. An edit bay with no AE once
+# reported "After Effects: idle" for months: a monitor for absent software is noise that
+# trains you to ignore the panel.
+want()         { [ -z "$ONLY" ] || case "$ONLY" in *",$1,"*) true ;; *) false ;; esac; }
+have_ae()      { want ae && { ls -d /Applications/Adobe*After*Effects* >/dev/null 2>&1 || [ -d "/opt/Adobe" ]; }; }
+have_resolve() { want resolve && { [ -d "/Applications/DaVinci Resolve" ] || [ -d "/opt/resolve" ]; }; }
+have_baku()    { want baku && { [ -x "$HOME/.local/bin/ba" ] || [ -d "$HOME/.baku" ]; }; }
+have_relay()   { want relay && grep -q '"relay"' "$CONFIG" 2>/dev/null; }
 
-echo "==> detecting installed programs"
-have_ae      && echo "    After Effects: yes"   || echo "    After Effects: not installed — skipping"
-have_resolve && echo "    DaVinci Resolve: yes" || echo "    DaVinci Resolve: not installed — skipping"
-if ! have_ae && ! have_resolve; then
-  echo "no supported program found; install AE or Resolve first" >&2; exit 1
-fi
+echo "==> watchers for this machine"
+FOUND=""
+for w in ae resolve baku relay; do have_$w && FOUND="$FOUND $w"; done
+echo "   ${FOUND:- none}"
+[ -n "$FOUND" ] || { echo "no supported program found; install After Effects, Resolve or Baku first" >&2; exit 1; }
 
 echo "==> installing services (survive reboot)"
 case "$(uname -s)" in
   Darwin)
     have_ae      && install_launchd ae      renderdeck-ae-sequence "--interval 30"
     have_resolve && install_launchd resolve renderdeck-resolve     ""
+    have_baku    && install_launchd baku    renderdeck-baku        ""
+    have_relay   && install_launchd relay   renderdeck-relay       ""
     if have_ae; then
       CEP_DEST="$HOME/Library/Application Support/Adobe/CEP/extensions/com.renderdeck.monitor"
       mkdir -p "$(dirname "$CEP_DEST")"
@@ -219,6 +238,8 @@ PYEOF
   Linux)
     have_ae      && install_systemd ae      renderdeck-ae-sequence "--interval 30"
     have_resolve && install_systemd resolve renderdeck-resolve     ""
+    have_baku    && install_systemd baku    renderdeck-baku        ""
+    have_relay   && install_systemd relay   renderdeck-relay       ""
     # user services die at logout unless lingering is enabled
     loginctl enable-linger "$USER" 2>/dev/null || \
       echo "    note: run 'sudo loginctl enable-linger $USER' so it survives logout"

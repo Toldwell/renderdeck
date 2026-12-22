@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'">
+<link rel="icon" type="image/png" href="/icon-512.png">
+<title>Renders and jobs</title>
+<style>
+  /* Looks like part of the app it sits in, not like the dashboard. Every color and type size is
+     here. Values are OpenCode Desktop 2.6.6's default theme (packages/desktop, MIT):
+     assets/theme.json for color, opencode-ui style.rs (UI) and navigation/row for type,
+     sidebar/section_head.rs for spacing, attachments/toast.rs for the progress bar. */
+  @font-face { font-family: Inter; src: url("/inter.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#ffffff, #161616);            /* background-bg-base */
+    --track: light-dark(#f2f2f2, #2e2e2e);         /* background-bg-layer-02 */
+    --text: light-dark(#161616, #fafafa);          /* text-text-base */
+    --muted: light-dark(#5c5c5c, #aeaeae);         /* text-text-muted */
+    --faint: light-dark(#737373, #808080);         /* heading_ink(): text-text-faint at 4.5:1 */
+    --fill: light-dark(#3a3a3a, #dbdbdb);          /* icon-icon-base */
+    --fill-old: light-dark(#aeaeae, #5c5c5c);      /* grey-500, grey-700 */
+    --danger: light-dark(#b82d35, #f17471);        /* state-fg-danger */
+    --danger-bg: light-dark(#fceceb, #461516);     /* state-bg-danger */
+    --danger-line: light-dark(#f2bbb7, #97252b);   /* state-border-danger */
+    --attention: light-dark(#cb9f34, #f2cf76);     /* state-fg-warning, dots only */
+    --row: 440 13px/16px Inter, ui-sans-serif, system-ui, sans-serif;
+    --meta: 440 11px/16px Inter, ui-sans-serif, system-ui, sans-serif;
+    --radius: 6px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 8px 3px 16px 11px; background: var(--bg); color: var(--muted); font: var(--row); letter-spacing: -0.04px; -webkit-font-smoothing: antialiased; }
+  .head { display: flex; align-items: center; justify-content: space-between; height: 28px; margin: 18px 0 3px; padding: 0 8px; color: var(--faint); font: var(--row); }
+  .head:first-child { margin-top: 0; }
+  #alert { margin: 3px 8px 8px 0; padding: 8px; border-radius: var(--radius); background: var(--danger-bg); box-shadow: inset 0 0 0 .5px var(--danger-line); color: var(--text); }
+  .job { padding: 6px 8px; }
+  .live { padding-bottom: 12px; }
+  .job + .job { margin-top: 3px; }
+  .line { display: flex; justify-content: space-between; gap: 8px; }
+  .line > :first-child { min-width: 0; overflow-wrap: anywhere; }
+  .right { flex: none; max-width: 60%; text-align: right; font-variant-numeric: tabular-nums; }
+  .live .name { color: var(--text); }
+  .meta { margin-top: 3px; font: var(--meta); letter-spacing: 0; font-variant-numeric: tabular-nums; }
+  .faint { color: var(--faint); }
+  .bar { height: 4px; margin: 6px 0; border-radius: 2px; background: var(--track); overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 2px; background: var(--fill); transition: width .16s ease-out; }
+  .bar.old i { background: var(--fill-old); }
+  .part { margin: 8px 0 0 8px; }
+  .bad { color: var(--danger); overflow-wrap: anywhere; }
+  .attention { color: var(--text); }
+  .attention::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--attention); vertical-align: 1px; }
+  .stale .job { opacity: .5; }
+  @media (prefers-reduced-motion: reduce) { .bar i { transition: none; } }
+</style>
+</head>
+<body>
+<div class="head"><span>Running</span><span id="updated">Connecting…</span></div>
+<div id="alert" role="status" hidden></div>
+<main id="main"></main>
+<script>
+const $ = id => document.getElementById(id)
+const POLL = 2000, STALE = 8000
+const LATE = 60       // seconds without a report before a machine's numbers stop counting as current
+const OLD = 60        // same, for a percent the reporter is only relaying
+let last = null, freshAt = 0, problem = '', opened = Date.now()
+
+const el = (tag, cls, ...kids) => {
+  const n = document.createElement(tag)
+  if (cls) n.className = cls
+  n.append(...kids.filter(k => k != null && k !== ''))
+  return n
+}
+const span = s => {
+  s = Math.max(0, Math.round(s))
+  if (s >= 172800) return `${Math.floor(s / 86400)} days`
+  if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`
+  return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`
+}
+const about = s => s < 60 ? 'under 1m' : s < 3600 ? `${Math.round(s / 60)}m` : span(s)
+const when = t => {
+  const d = new Date(t * 1000), time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`
+}
+const source = app => ({ 'DaVinci Resolve': 'Resolve', 'After Effects': 'AE' })[app] || app
+const DONE = { complete: 'Finished', failed: 'Failed', cancelled: 'Stopped' }
+
+function status(j) {
+  if (j.state === 'queued') return 'Waiting to start'
+  if (j.stage) return j.stage
+  // Watchers can't always tell a waiting job from one that has only just begun.
+  if (j.app !== 'Agent' && !j.percent && !j.elapsed_s) return 'Waiting or just started'
+  return j.app === 'Agent' ? 'Running' : 'Rendering'
+}
+const meta = (left, right, cls = '') => el('div', `line meta ${cls}`, el('span', '', left), right && el('span', 'right', right))
+const attention = text => el('div', 'meta attention', text)
+
+// Name and percent, bar, what it's doing and how long is left.
+function work(j, name) {
+  const old = j.age_s > LATE || j.progress_age_s > OLD, out = []
+  out.push(el('div', 'line', el('span', 'name', name), el('span', 'right', j.percent != null ? `${Math.floor(j.percent)}%` : '')))
+  if (j.percent != null) {
+    const b = el('div', old ? 'bar old' : 'bar', el('i'))
+    b.firstChild.style.width = Math.min(100, j.percent) + '%'
+    b.role = 'progressbar'
+    b.ariaValueNow = Math.floor(j.percent)
+    b.ariaLabel = name
+    out.push(b)
+  }
+  const doing = [status(j), j.detail, j.frames_total ? `${j.frames_done || 0} of ${j.frames_total} frames` : ''].filter(Boolean).join(', ')
+  out.push(meta(doing, !old && j.eta_s != null ? `est. ${about(j.eta_s)} left` : ''))
+  if (j.state === 'stalled') out.push(attention('Looks stuck'))
+  if (j.progress_age_s > OLD) out.push(attention(`Progress last reported ${span(j.progress_age_s)} ago`))
+  return out
+}
+function liveJob(j, parts) {
+  const who = [j, ...parts].map(p => source(p.app)).join(' + ')
+  // One wrapped render is the same work, so fill in what the job itself doesn't know.
+  if (parts.length === 1) {
+    const [p] = parts, own = j.percent != null
+    if (!own) j = { ...j, percent: p.percent, frames_done: p.frames_done, frames_total: p.frames_total, eta_s: p.eta_s }
+    if (!j.stage) j = { ...j, stage: status(p) }
+    if (p.state === 'stalled') j = { ...j, state: 'stalled' }
+    parts = []
+  }
+  const box = el('div', 'job live', ...work(j, j.name))
+  box.append(meta(`${j.machine}, ${who}`, j.elapsed_s ? `${span(j.elapsed_s)} so far` : '', 'faint'))
+  for (const p of parts) box.append(el('div', 'part', ...work(p, `${source(p.app)}: ${p.name}`)))
+  if (j.age_s > LATE) box.append(attention(`${j.machine} last reported ${span(j.age_s)} ago`))
+  else if (j.quiet_s > 60) box.append(meta(`No new output for ${span(j.quiet_s)}`, '', 'faint'))
+  return box
+}
+function doneJob(j) {
+  const box = el('div', 'job',
+    el('div', 'line', el('span', 'name', j.name), el('span', j.state === 'failed' ? 'right bad' : 'right', DONE[j.state] || j.state)),
+    meta(`${j.machine}, ${source(j.app)}${j.elapsed_s ? `, took ${span(j.elapsed_s)}` : ''}`, when(j.ts), 'faint'))
+  if (j.state === 'failed' && j.error) box.append(el('div', 'meta bad', String(j.error).slice(0, 300)))
+  return box
+}
+function liveList(machines) {
+  const jobs = machines.flatMap(m => m.jobs.filter(j => ['queued', 'rendering', 'stalled'].includes(j.state))
+    .map(j => ({ ...j, machine: m.machine, app: m.app, age_s: m.age_s })))
+  const key = (machine, id) => machine + '\n' + id
+  const others = new Map(jobs.filter(j => j.app !== 'Agent').map(j => [key(j.machine, j.id), j]))
+  const parts = new Map()
+  for (const j of jobs) if (j.app === 'Agent')
+    parts.set(j, (j.covers || []).map(id => key(j.machine, id)).filter(k => others.has(k)).map(k => { const p = others.get(k); others.delete(k); return p }))
+  const rank = j => j.state === 'queued' ? 2 : j.percent || j.elapsed_s ? 0 : 1
+  return jobs.filter(j => j.app === 'Agent' || others.has(key(j.machine, j.id)))
+    .sort((a, b) => rank(a) - rank(b)).map(j => liveJob(j, parts.get(j) || []))
+}
+function offlineList(machines) {
+  const by = Map.groupBy(machines.filter(m => !m.online), m => m.machine)
+  return [...by].map(([name, rows]) => {
+    const all = rows.length === machines.filter(m => m.machine === name).length
+    return el('div', 'job', el('div', 'line', el('span', '', all ? name : `${name}, ${rows.map(r => source(r.app)).join(' and ')}`)),
+      meta(`Not heard from in ${span(Math.min(...rows.map(r => r.age_s)))}`, '', 'faint'))
+  })
+}
+function draw() {
+  const age = Date.now() - (freshAt || opened), stale = age > STALE || !!problem
+  document.body.classList.toggle('stale', stale)
+  $('alert').hidden = !stale
+  $('alert').textContent = !stale ? '' : (problem || 'The status feed has stopped updating.') +
+    (freshAt ? ` Showing what was true ${span(age / 1000)} ago.` : '')
+  $('updated').textContent = !freshAt ? 'Not connected' : stale ? 'Out of date' : 'Live'
+  if (!last) return
+  const live = liveList(last.machines), done = last.history.filter(j => !j.covered).slice(0, 10), offline = offlineList(last.machines)
+  $('main').replaceChildren(
+    ...(live.length ? live : [el('div', 'job faint', 'Nothing running')]),
+    el('div', 'head', 'Recent'),
+    ...(done.length ? done.map(doneJob) : [el('div', 'job faint', 'Nothing yet')]),
+    ...(offline.length ? [el('div', 'head', 'Offline'), ...offline] : []))
+}
+async function poll() {
+  try {
+    const r = await fetch('/api/state', { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+    if (!r.ok) throw new Error(`The status feed returned an error (${r.status}).`)
+    const d = await r.json()
+    if (!last || d.now !== last.now) freshAt = Date.now()
+    last = d
+    problem = ''
+  } catch (e) {
+    problem = e instanceof TypeError || e.name === 'TimeoutError' ? "Can't reach the render server." : e.message
+  }
+  draw()
+  setTimeout(poll, POLL)
+}
+poll()
+setInterval(draw, 1000)
+</script>
+</body>
+</html>

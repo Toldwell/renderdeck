@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""
+fleet — every machine's watchers at a glance, and one way to install or update them.
+
+    install/fleet                         # version and last report for every machine
+    install/fleet install "Edit Bay 1"    # first-time setup over SSH
+    install/fleet update                  # update every machine listed in fleet.json
+    install/fleet update "Edit Bay 1"
+
+`install` and `update` need ~/.config/renderdeck/fleet.json (or --fleet FILE):
+
+    {"Edit Bay 1": {"ssh": ["ssh", "editbay1"]},
+     "Edit Bay 2": {"ssh": ["ssh", "editbay2"], "os": "windows"},
+     "Laptop":     {"ssh": ["ssh", "laptop"], "only": "resolve,baku"}}
+
+Both run this checkout's bootstrap script on the machine. It downloads the published main branch, so
+push before updating. A machine that reports through a relay needs neither: update the relaying one.
+"""
+
+import argparse
+import base64
+import json
+import re
+import shlex
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import renderdeck            # noqa: E402
+
+
+def ago(s):
+    return f"{s}s" if s < 120 else f"{s // 60}m" if s < 7200 else f"{s // 3600}h" if s < 172800 else f"{s // 86400}d"
+
+
+def status(cfg):
+    with urllib.request.urlopen(cfg["collector"].rstrip("/") + "/api/state", timeout=10) as r:
+        machines = json.load(r)["machines"]
+    here = renderdeck.build()
+    rows = [("MACHINE", "PROGRAM", "WATCHER", "LAST REPORT", "")]
+    for m in machines:
+        v = m.get("version")
+        rows.append((m["machine"], m["app"], v or "unknown", f"{ago(m['age_s'])} ago",
+                     "OFFLINE" if not m["online"] else "" if v == here or m["app"] == "Agent" else "update available"))
+    widths = [max(len(r[i]) for r in rows) for i in range(5)]
+    for r in rows:
+        print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
+    print(f"\nThis checkout: {here}")
+
+
+def bootstrap(name, entry, cfg, upgrade):
+    """The machine's bootstrap command, and what to feed it. The token goes over stdin, never in argv."""
+    token = "" if upgrade else cfg["token"]
+    if not re.fullmatch(r"[\w.~+/=-]*", token):
+        sys.exit("the token has characters this can't pass safely")
+    if entry.get("os") == "windows":
+        def q(s):
+            return "'" + s.replace("'", "''") + "'"
+        args = "-Upgrade" if upgrade else f"-Collector {q(cfg['collector'])} -Machine {q(name)}"
+        run = ("$t = [Console]::In.ReadLine(); if ($t) { $env:RENDERDECK_TOKEN = $t }; "
+               f"& ([scriptblock]::Create([Console]::In.ReadToEnd())) {args}")
+        encoded = base64.b64encode(run.encode("utf-16-le")).decode()
+        script = (ROOT / "install/bootstrap.ps1").read_text(encoding="utf-8-sig")
+        return f"powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {encoded}", f"{token}\n{script}"
+    args = ["--upgrade"] if upgrade else ["--collector", cfg["collector"], "--machine", name]
+    if entry.get("only"):
+        args += ["--only", entry["only"]]
+    script = (ROOT / "install/bootstrap.sh").read_text(encoding="utf-8")
+    return "bash -s -- " + shlex.join(args), (f"export RENDERDECK_TOKEN={token}\n" if token else "") + script
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Show, install or update the watchers on every machine.")
+    ap.add_argument("action", nargs="?", default="status", choices=("status", "install", "update"))
+    ap.add_argument("machines", nargs="*")
+    ap.add_argument("--fleet", type=Path, default=renderdeck.config_path().with_name("fleet.json"))
+    a = ap.parse_args()
+    cfg = renderdeck.load()
+    if a.action == "status":
+        return status(cfg)
+    fleet = json.loads(a.fleet.read_text())
+    names = a.machines or (list(fleet) if a.action == "update" else [])
+    unknown = [n for n in names if n not in fleet]
+    if unknown or not names:
+        sys.exit(f"not in {a.fleet}: {', '.join(unknown)}" if unknown else "name the machine to install")
+    failed = []
+    for n in names:
+        print(f"── {n}", flush=True)
+        command, stdin = bootstrap(n, fleet[n], cfg, a.action == "update")
+        if subprocess.run([*fleet[n]["ssh"], command], input=stdin, text=True).returncode:
+            failed.append(n)
+    if failed:
+        sys.exit(f"failed: {', '.join(failed)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

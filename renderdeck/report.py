@@ -9,24 +9,35 @@ dashboard is a convenience.
 from __future__ import annotations
 
 import json
+import os
 import urllib.error
 import urllib.request
 
-from . import __version__ as _VER
+from . import build
 from .config import load
 
 
-_UA = f"renderdeck/{_VER} (+https://github.com/Toldwell/renderdeck)"
+_UA = f"renderdeck/{build()} (+https://github.com/Toldwell/renderdeck)"
 
 
-def report(app: str, jobs: list[dict], cfg: dict | None = None, timeout: int = 8) -> bool:
+def report(app: str, jobs: list[dict], cfg: dict | None = None, timeout: int = 8,
+           machine: str | None = None) -> bool:
     cfg = cfg or load()
+    return send({"machine": machine or cfg["machine"], "app": app, "jobs": jobs}, cfg, timeout)
+
+
+def send(body: dict, cfg: dict, timeout: int = 8) -> bool:
     if not cfg.get("collector"):
         return False
-    body = json.dumps({"machine": cfg["machine"], "app": app, "jobs": jobs}).encode()
+    if cfg["collector"] == "stdout:":          # renderdeck-relay is reading; see that file
+        try:
+            print("renderdeck-report " + json.dumps(body), flush=True)
+        except OSError:
+            os._exit(0)                        # the connection is gone, and so is our reason to run
+        return True
     req = urllib.request.Request(
         cfg["collector"].rstrip("/") + "/api/report",
-        data=body, method="POST",
+        data=json.dumps(body).encode(), method="POST",
         headers={"Content-Type": "application/json",
                  "User-Agent": _UA,
                  "Authorization": f"Bearer {cfg.get('token','')}"})

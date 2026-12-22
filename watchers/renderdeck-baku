@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""
+renderdeck-baku — report renders made with Baku (headless Blender) sessions.
+
+    renderdeck-baku                  # poll forever (what the service runs)
+    renderdeck-baku --selftest       # report what it can see, then exit
+    renderdeck-baku --once
+
+Where the numbers come from:
+
+  * Background renders (`render.sequence` with background: true). The daemon's job record has the
+    output folder and the number of frames; progress is the finished frames counted in that folder.
+  * Renders a client is waiting on. The daemon only says that one is running. If the `ba` command
+    line names the folder and frame range, frames are counted the same way. Otherwise (MCP, a
+    script, a relative path) the job is listed with no percent, and its result comes from the frames
+    the session log says were saved, once it ends.
+  * A single frame has no progress to report. It is listed once it has run for SINGLE_AFTER seconds,
+    so quick test stills don't fill the list.
+
+Strictly read-only. It talks to each session's socket directly and only sends session.ping, job.list
+and job.status, which Baku answers while a render runs and doesn't count as activity. It never runs
+`ba`, because `ba --session NAME` starts a session that has stopped.
+
+It sends no notifications.
+"""
+
+import argparse
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+from collections import deque
+from pathlib import Path
+
+if "renderdeck" not in sys.modules:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import renderdeck            # noqa: E402
+
+HOME = Path(os.environ.get("BAKU_HOME") or Path.home() / ".baku")
+STALL_SECONDS = 600           # no new frame for this long, or 5 average frames if that is longer
+SINGLE_AFTER = 10
+KEEP_DONE = 3600              # keep sending finished renders this long, in case the server was down
+RENDERS = ("render.sequence", "render.frame")
+STATES = {"queued": "queued", "running": "rendering", "succeeded": "complete",
+          "failed": "failed", "cancelled": "cancelled"}
+FRAME = re.compile(r"_(\d+)\.\w+$")
+GENERIC = {"frames", "frame", "render", "renders", "out", "output", "png", "seq", "sequence", "tmp"}
+
+
+def call(session, cmd, params=None):
+    """One request to a session's daemon, or None. Can't start one that isn't running."""
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(3)
+            s.connect(session["socket_path"])
+            body = json.dumps({"cmd": cmd, "params": params or {}, "token": session["token"],
+                               "protocol": session["protocol"]}).encode()
+            s.sendall(struct.pack(">I", len(body)) + body)
+            f = s.makefile("rb")
+            reply = json.loads(f.read(struct.unpack(">I", f.read(4))[0]))
+        return reply["result"] if reply.get("ok") else None
+    except (OSError, ValueError, KeyError, struct.error):
+        return None
+
+
+def sessions():
+    out = []
+    for p in sorted((HOME / "sessions").glob("*.json")):
+        try:
+            s = json.loads(p.read_text())
+            out.append({k: s[k] for k in ("session_id", "socket_path", "token", "protocol", "started_at", "log_file")})
+        except (OSError, ValueError, KeyError):
+            continue
+    return out
+
+
+def client_args(session_id):
+    """Folder and range from the waiting `ba` command line, if it states them."""
+    try:
+        out = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    for line in out.splitlines():
+        if not re.match(r"\S*\bba ", line) or f"--session {session_id} " not in line or " render.sequence" not in line:
+            continue
+        args = dict(re.findall(r" --(\w+)[ =](.+?)(?= --\w|$)", line))
+        if os.path.isabs(args.get("out_dir", "")):
+            return {k: int(v) if v.isdigit() else v for k, v in args.items()}
+    return {}
+
+
+def expected(params):
+    """Frames asked for, or None when the scene's own range is used."""
+    a, b = params.get("frame_start"), params.get("frame_end")
+    step = params.get("frame_step") or 1
+    if not all(isinstance(x, int) for x in (a, b, step)) or b < a or step < 1:
+        return None
+    return len(range(a, b + 1, step))
+
+
+def frames_on_disk(folder, since, params):
+    """Finished frames written by this render: in range, not empty, and not left from an earlier one."""
+    lo, hi = params.get("frame_start"), params.get("frame_end")
+    n = 0
+    try:
+        for e in os.scandir(folder):
+            m = FRAME.search(e.name)
+            if not m or (isinstance(lo, int) and int(m[1]) < lo) or (isinstance(hi, int) and int(m[1]) > hi):
+                continue
+            st = e.stat()
+            n += st.st_size > 0 and st.st_mtime >= since - 1
+    except OSError:
+        return None
+    return n
+
+
+def saved_since(log, offset):
+    """Files the session log says were saved. Baku writes these when a render ends, not during it."""
+    try:
+        with open(log, "rb") as f:
+            f.seek(offset)
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return [], False
+    return re.findall(r"\| Saved: '(.+)'", text), "its command is cancelled" in text
+
+
+def title(folder, job_name=None):
+    if job_name and job_name not in RENDERS:
+        return job_name
+    parts = [p for p in Path(folder).parts if p != "/"] if folder else []
+    if not parts:
+        return "Baku render"
+    return f"{parts[-2]} / {parts[-1]}" if parts[-1].lower() in GENERIC and len(parts) > 1 else parts[-1]
+
+
+class Render:
+    """One render, followed from first sight to its end."""
+
+    def __init__(self, key, cmd, started, params, name=None, total=None, script=False):
+        self.key, self.cmd, self.started, self.params, self.script = key, cmd, started, params, script
+        self.folder = params.get("out_dir")
+        self.total = total or (expected(params) if cmd == "render.sequence" else None)
+        self.name = title(self.folder, name)
+        self.state, self.stage, self.error, self.ended, self.output = "rendering", None, None, None, self.folder or ""
+        self.done, self.moved = None, started
+        self.marks = deque(maxlen=20)
+        self.log_offset = 0
+
+    def count(self, now):
+        if self.cmd != "render.sequence" or not self.folder:
+            return
+        n = frames_on_disk(self.folder, self.started, self.params)
+        if n is None:
+            return
+        if self.total:
+            n = min(n, self.total)
+        if n != self.done:
+            if n:
+                self.marks.append((now, n))
+                self.moved = now
+            self.done = n
+
+    def rate(self):
+        """Seconds a frame over the recent past."""
+        if len(self.marks) < 3:
+            return None
+        (t0, n0), (t1, n1) = self.marks[0], self.marks[-1]
+        return (t1 - t0) / (n1 - n0) if n1 > n0 else None
+
+    def live(self, now, stage=None):
+        self.count(now)
+        per = self.rate()
+        self.stage, self.state = None, "rendering"
+        if stage in ("queued", "gpu_wait"):
+            self.state, self.stage = "queued", "Waiting for the GPU" if stage == "gpu_wait" else "Waiting to start"
+            self.moved = now
+        elif self.total and self.done == self.total:
+            self.stage = "Encoding" if self.params.get("encode_mp4") else "Finishing"
+            self.moved = now
+        elif self.script:
+            self.stage = "Rendering from a script"
+        elif self.done is not None and now - self.moved > max(STALL_SECONDS, 5 * (per or 0)):
+            self.state = "stalled"
+
+    def finish(self, state, ended, error=None, verify=True):
+        if verify:
+            self.count(ended)
+        short = self.total and self.done is not None and self.done < self.total
+        if state == "complete" and verify and short:
+            state, error = "failed", f"Ended with {self.done} of {self.total} frames in the output folder"
+        self.state, self.ended, self.error, self.stage = state, ended, error, None
+
+    def wire(self, now):
+        job = {"id": self.key, "name": self.name, "state": self.state, "percent": None,
+               "elapsed_s": max(0.0, (self.ended or now) - self.started), "output": self.output,
+               "error": self.error, "source": "Baku", "stage": self.stage}
+        if self.done is not None:
+            job["frames_done"] = self.done
+        if self.total:
+            job["frames_total"] = self.total
+            if self.done is not None:
+                job["percent"] = 100.0 * self.done / self.total
+            per = self.rate()
+            if per and self.state == "rendering" and self.done < self.total:
+                job["eta_s"] = max(0, per * (self.total - self.done) - (now - self.marks[-1][0]))
+        elif self.ended is None:
+            job["detail"] = ("single frame, Baku gives no progress" if self.cmd == "render.frame"
+                             else "frame count not available")
+        if self.ended:
+            job["ended_at"] = self.ended
+        return {k: v for k, v in job.items() if v is not None or k in ("percent", "error")}
+
+
+class Watcher:
+    def __init__(self):
+        self.renders = {}
+
+    def background(self, s, now):
+        """Jobs the daemon keeps a record of. Returns False if it didn't answer."""
+        listed = call(s, "job.list", {"limit": 50})
+        if listed is None:
+            return False
+        for j in listed["jobs"]:
+            if j["cmd"] not in RENDERS:
+                continue
+            key = f"{s['session_id']}:{int(s['started_at'])}:{j['job_id']}"
+            r = self.renders.get(key)
+            ended, state = j.get("finished_at"), STATES.get(j["state"], "rendering")
+            if r is None:
+                if ended and now - ended > KEEP_DONE:
+                    continue
+                full = call(s, "job.status", {"job_id": j["job_id"]})
+                if not full:
+                    continue
+                r = Render(key, j["cmd"], j.get("started_at") or j["created_at"], full.get("params") or {},
+                           j.get("name"), j.get("total_frames") or None)
+                self.renders[key] = r
+                seen_live = not ended
+            else:
+                seen_live = True
+            if r.ended:
+                continue
+            r.started = j.get("started_at") or r.started
+            if ended is None:
+                r.total = r.total or j.get("total_frames") or None
+                r.live(now, "queued" if j["state"] == "queued" else j.get("stage"))
+                continue
+            error = None
+            if state == "failed":
+                full = call(s, "job.status", {"job_id": j["job_id"]}) or {}
+                error = (full.get("error") or {}).get("message", "Baku reported a failure")[:500]
+            # A render that ended before this watcher saw it may have had its frames moved since.
+            r.finish(state, ended, error, verify=seen_live)
+            if not seen_live and state == "complete":
+                r.done = j.get("frames_done")
+        return True
+
+    def waiting(self, s, now):
+        """A render some client is waiting for. The daemon gives its command and age, nothing else."""
+        ping = call(s, "session.ping")
+        run = (ping or {}).get("running") or {}
+        prefix = f"{s['session_id']}:{int(s['started_at'])}:w"
+        mine = next((r for k, r in self.renders.items() if k.startswith(prefix) and not r.ended), None)
+        cmd, script = run.get("command"), run.get("command") == "script.run"
+        rendering = "job_id" not in run and (cmd in RENDERS or (script and self.holds_gpu(s)))
+        started = now - run.get("ms", 0) / 1000
+        if mine and (not rendering or abs(mine.started - started) > 3):
+            self.end_waiting(s, mine, now)
+            mine = None
+        if not rendering:
+            return ping is not None
+        if mine is None:
+            if cmd != "render.sequence" and now - started < SINGLE_AFTER:
+                return True
+            mine = Render(f"{prefix}{int(started)}", cmd, started,
+                          client_args(s["session_id"]) if cmd == "render.sequence" else {}, script=script)
+            try:
+                mine.log_offset = os.path.getsize(s["log_file"])
+            except OSError:
+                pass
+            self.renders[mine.key] = mine
+        mine.live(now, "gpu_wait" if (ping.get("gpu_queue") and not self.holds_gpu(s)) else None)
+        return True
+
+    @staticmethod
+    def holds_gpu(s):
+        for p in HOME.glob("gpu-slot-*.lock"):
+            try:
+                if json.loads(p.read_text() or "{}").get("session") == s["session_id"]:
+                    return True
+            except (OSError, ValueError):
+                continue
+        return False
+
+    def end_waiting(self, s, r, now):
+        saved, cancelled = saved_since(s["log_file"], r.log_offset)
+        kept = [f for f in dict.fromkeys(saved) if os.path.exists(f)]
+        if r.script and not saved:            # it held the GPU for something else
+            del self.renders[r.key]
+            return
+        if not r.folder and saved:
+            r.output = os.path.dirname(saved[0]) if len(saved) > 1 else saved[0]
+            r.name = title(r.output)
+            if r.cmd != "render.frame":
+                r.done = len(kept)
+        if cancelled:
+            r.finish("cancelled", now)
+        elif not saved and not r.done:
+            r.finish("failed", now, "Ended without saving an image")
+        else:
+            r.finish("complete", now)
+
+    def poll(self, now=None):
+        now = now or time.time()
+        alive = set()
+        for s in sessions():
+            if self.background(s, now) and self.waiting(s, now):
+                alive.add(f"{s['session_id']}:{int(s['started_at'])}:")
+        for key, r in list(self.renders.items()):
+            if r.ended is None and not any(key.startswith(a) for a in alive):
+                r.count(now)
+                if r.total and r.done == r.total:
+                    r.finish("complete", now)
+                else:
+                    r.finish("failed", now, "The Baku session ended before the render finished")
+            elif r.ended and now - r.ended > KEEP_DONE:
+                del self.renders[key]
+        return [r.wire(now) for r in self.renders.values()]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--interval", type=int, default=5, help="seconds between polls while rendering")
+    ap.add_argument("--idle-interval", type=int, default=15)
+    ap.add_argument("--once", action="store_true")
+    ap.add_argument("--selftest", action="store_true")
+    a = ap.parse_args()
+    w = Watcher()
+    if a.selftest:
+        up = [s for s in sessions() if call(s, "session.ping")]
+        print(f"baku home     : {HOME}  ({'ok' if HOME.is_dir() else 'MISSING'})")
+        print(f"sessions      : {len(up)} answering")
+        for j in w.poll():
+            print(f"  - {j['name']}: {j['state']} {j.get('frames_done', '?')}/{j.get('frames_total', '?')}")
+        return 0
+    while True:
+        jobs = []
+        try:
+            jobs = w.poll()
+        except Exception as e:                  # noqa: BLE001 — keep polling
+            print(f"poll error: {e}", flush=True)
+        try:
+            renderdeck.report("Baku", jobs)
+        except Exception as e:                  # noqa: BLE001
+            print(f"report failed: {e}", flush=True)
+        if a.once:
+            return 0
+        busy = any(j["state"] in ("queued", "rendering", "stalled") for j in jobs)
+        time.sleep(a.interval if busy else a.idle_interval)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
