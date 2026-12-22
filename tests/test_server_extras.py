@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import http.client
+import io
 import json
 import tempfile
 import threading
@@ -91,6 +93,79 @@ class Extras(unittest.TestCase):
         apps = [h["name"].rsplit(" ", 1)[0] for h in self.server.state()["history"]]
         self.assertEqual((apps.count("After Effects"), apps.count("Agent")), (1, 25))
 
+    def test_a_wrapped_render_is_marked_in_history(self) -> None:
+        self.report({**AGENT, "jobs": [{**AGENT["jobs"][0], "covers": ["1"]}]})
+        self.report(self.finished("Baku", 1))
+        self.report(self.finished("Baku", 2))
+        self.assertEqual({h["name"]: h["covered"] for h in self.server.state()["history"]}, {"Baku 1": True, "Baku 2": False})
+
+    # ── estimates ──
+    def points(self, *rates: float, t: float = 1000.0, p: float = 0.0) -> list:
+        out = [(t, p)]
+        for r in rates:
+            t, p = t + r, p + 1
+            out.append((t, p))
+        return out
+
+    def test_estimate_waits_for_steady_progress(self) -> None:
+        est = self.server.estimate
+        steady = self.points(*[10] * 12)
+        self.assertEqual(est(steady, steady[-1][0]), 880)
+        self.assertEqual(est(steady, steady[-1][0] + 5), 875)
+        self.assertIsNone(est(steady[:4], steady[3][0]))                       # too few steps
+        fast = self.points(*[2] * 12)
+        self.assertIsNone(est(fast, fast[-1][0]))                              # under a minute seen
+        uneven = self.points(*[5] * 8, *[30] * 8)
+        self.assertIsNone(est(uneven, uneven[-1][0]))                          # speed changed
+        self.assertIsNone(est(steady, steady[-1][0] + 60))                     # stopped moving
+
+    def test_estimate_comes_from_reports_an_old_watcher_already_sends(self) -> None:
+        clock = [1000.0]
+        self.server.time = type("T", (), {"time": staticmethod(lambda: clock[0])})
+        seen = []
+        for p in range(1, 14):
+            clock[0] += 10
+            job = {**OLD_RESOLVE["jobs"][0], "percent": float(p)}
+            self.report({**OLD_RESOLVE, "jobs": [job]})
+            seen.append(self.rows()["studio-a", "DaVinci Resolve"]["jobs"][0].get("eta_s"))
+        self.assertIsNone(seen[0])
+        self.assertEqual(seen[-1], 870)
+        self.report({**OLD_RESOLVE, "jobs": [{**OLD_RESOLVE["jobs"][0], "percent": 2.0}]})   # started again
+        self.assertNotIn("eta_s", self.rows()["studio-a", "DaVinci Resolve"]["jobs"][0])
+
+    def test_a_watchers_own_estimate_wins(self) -> None:
+        for _ in range(3):
+            self.report(AGENT)
+        self.assertEqual(self.rows()["studio-a", "Agent"]["jobs"][0]["eta_s"], 55)
+
+    def test_old_resolve_watchers_waiting_jobs_are_not_called_rendering(self) -> None:
+        waiting = {**OLD_RESOLVE, "jobs": [{**OLD_RESOLVE["jobs"][0], "percent": 0}]}
+        for version, want in ((None, "queued"), ("0.3.0", "queued"), ("0.4.0+abcd1234", "rendering")):
+            self.server.record(*self.server.normalize_report(waiting), version)
+            self.assertEqual(self.rows()["studio-a", "DaVinci Resolve"]["jobs"][0]["state"], want)
+
+    # ── machine colors ──
+    def color(self, machine: str) -> str:
+        self.report({"machine": machine, "app": "Baku", "jobs": []})
+        return self.server.state()["colors"][machine]
+
+    def test_colors_are_saved_and_reused_least_first(self) -> None:
+        palette = list(self.server.COLORS.values())
+        self.assertEqual([self.color(f"m{i}") for i in range(9)], [*palette, palette[0]])
+        again = load_server()
+        again.DB = self.server.DB
+        self.assertEqual(again.state()["colors"]["m3"], palette[3])
+
+    def test_color_overrides(self) -> None:
+        text = json.dumps({"a": "teal", "b": "#8fc7ff", "orange": "#FF9F0A", "gray": "#8F8F8F", "dark": "#0000AA", "bad": 5})
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            got = self.server.color_overrides(text)
+            self.assertEqual(self.server.color_overrides("nonsense"), {})
+        self.assertEqual(got, {"a": "#38C7CC", "b": "#8FC7FF"})
+        self.assertEqual(err.getvalue().count("can't use"), 4)
+        self.server.OVERRIDES = {"a": self.server.COLORS["blue"]}
+        self.assertEqual((self.color("b"), self.color("a")), (self.server.COLORS["green"], self.server.COLORS["blue"]))
+
     def test_silent_machine_goes_offline_and_keeps_no_live_jobs(self) -> None:
         self.report(AGENT)
         db = self.server.db()
@@ -123,6 +198,8 @@ class Extras(unittest.TestCase):
         self.assertNotIn(b"test-token", page)
         self.assertEqual(call("GET", "/")[2]["X-Frame-Options"], "DENY")
         self.assertEqual(call("GET", "/inter.woff2")[1][:4], b"wOF2")
+        for path in ("/jobs.js", "/logo.svg", "/favicon.svg", "/favicon-32.png", "/favicon-16.png", "/apple-touch-icon.png"):
+            self.assertEqual(call("GET", path)[0], 200, path)
         self.assertNotIn(b"test-token", call("GET", "/api/state")[1])
 
 

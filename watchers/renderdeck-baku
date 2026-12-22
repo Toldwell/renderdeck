@@ -21,7 +21,7 @@ Strictly read-only. It talks to each session's socket directly and only sends se
 and job.status, which Baku answers while a render runs and doesn't count as activity. It never runs
 `ba`, because `ba --session NAME` starts a session that has stopped.
 
-It sends no notifications.
+It sends no notifications. Sessions named "test-..." are left out.
 """
 
 import argparse
@@ -72,6 +72,8 @@ def sessions():
     for p in sorted((HOME / "sessions").glob("*.json")):
         try:
             s = json.loads(p.read_text())
+            if s["session_id"].startswith("test-"):
+                continue
             out.append({k: s[k] for k in ("session_id", "socket_path", "token", "protocol", "started_at", "log_file")})
         except (OSError, ValueError, KeyError):
             continue

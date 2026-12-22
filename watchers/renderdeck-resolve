@@ -185,13 +185,17 @@ def poll(resolve, seen, stalls, dry_run=False, announce=True):
             "id": jid,
             "name": job_name(job),
             "state": {"Complete": "complete", "Failed": "failed",
-                      "Cancelled": "cancelled", "Rendering": "rendering"}.get(state, "rendering"),
+                      "Cancelled": "cancelled", "Rendering": "rendering", "Ready": "queued"}.get(state, "rendering"),
             "percent": pct_now,
             "elapsed_s": (status.get("TimeTakenToRenderInMs") or 0) / 1000.0,
             "output": os.path.join(gv(job, ("TargetDir", "TargetDirectory"), ""),
                                    gv(job, ("OutputFilename", "OutputFileName"), "")),
             "error": status.get("Error"),
         })
+
+        left = status.get("EstimatedTimeRemainingInMs")
+        if state == "Rendering" and left and pct_now:
+            wire[-1]["eta_s"] = left / 1000.0
 
         prev = seen.get(jid)
         seen[jid] = state

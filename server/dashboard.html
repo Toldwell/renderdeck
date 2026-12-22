@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'">
+<title>Renderdeck</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Renders">
+<meta name="theme-color" content="#000000">
+<style>
+/* Every dashboard color is here, except machine colors, which the server assigns (COLORS).
+   Orange always means trouble. The side panel has its own, separate styles in panel.html. */
+:root{--black:#000;--tile:#121212;--text:#F5F5F5;--dim:#8F8F8F;--track:#4D4D4D;--trouble:#FF9F0A}
+*{box-sizing:border-box;margin:0}
+[hidden]{display:none!important}
+body{background:var(--black);color:var(--text);font:600 15px/1.2 -apple-system,BlinkMacSystemFont,Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums;padding:16px;-webkit-font-smoothing:antialiased}
+header{display:flex;align-items:center;gap:20px;padding:0 4px 12px}
+header h1{margin-right:auto;font-size:0;line-height:0}
+header img{height:26px;width:auto;display:block}
+header a{color:#000;background:var(--trouble);text-decoration:none;border-radius:8px;padding:7px 11px;font-size:14px;font-weight:700}
+header time{font-size:20px}
+main{display:grid;grid-template-columns:repeat(12,1fr);gap:6px}
+.old main{opacity:.45}
+#alert{background:var(--trouble);color:#000;border-radius:12px;padding:14px 18px;margin-bottom:6px}
+.tile{background:var(--tile);border-radius:12px;padding:16px 18px;min-width:0;display:flex;flex-direction:column}
+@supports (corner-shape:squircle){.tile{border-radius:18px;corner-shape:squircle}}
+.cap{font-size:12px;font-weight:700;letter-spacing:1.4px;text-transform:uppercase;color:var(--m);display:flex;gap:10px;white-space:nowrap}
+.cap span{color:var(--dim);overflow:hidden;text-overflow:ellipsis}
+.name{font-size:20px;font-weight:700;margin-top:7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.big{font-weight:700;letter-spacing:-.045em;line-height:.9;white-space:nowrap}
+.big small{font-size:.36em;letter-spacing:-.02em;margin-left:.16em}
+.big u{text-decoration:none;position:relative;top:-.07em;margin:0 .02em}
+.at{color:var(--dim)}
+.word{font-size:46px;font-weight:700;letter-spacing:-.03em;line-height:1}
+.note{color:var(--dim);line-height:1.35;overflow-wrap:anywhere}
+.facts{display:flex;flex-wrap:wrap;gap:4px 28px;color:var(--dim)}
+.facts b{color:var(--text);font-weight:700}
+
+/* Progress bar: solid for what is rendered, a gap, a thin line for what is left. */
+.bar{display:flex;align-items:center;gap:6px;height:var(--h,12px)}
+.bar i{height:100%;width:var(--p);background:var(--m);border-radius:calc(var(--h,12px)*.36);flex:none}
+.bar::after{content:"";flex:1;height:max(3px,calc(var(--h,12px)*.2));background:var(--track);border-radius:9px}
+.bar.full::after{content:none}
+
+.lead{grid-column:span 7;grid-row:span 2;padding:20px 24px 22px}
+.lead.wide{grid-column:1/-1}
+.when{margin:auto 0;padding:22px 0;display:grid;grid-template-columns:1fr auto;align-items:end}
+.when .at{grid-column:1/-1;font-size:20px;margin-bottom:14px}
+.left{font-size:34px;letter-spacing:-.02em;color:var(--dim);line-height:1;padding-bottom:9px}
+.left b{color:var(--text)}
+.lead .short{display:none}
+.lead .big{font-size:clamp(110px,12.6vw,200px);margin-left:-.03em}
+.lead .name{font-size:28px}
+.lead .bar{--h:48px;margin-bottom:16px}
+.lead .facts{font-size:20px}
+.side{grid-column:span 5}
+.side.tall{grid-row:span 2}
+.side .big{font-size:clamp(76px,7.4vw,112px);margin:6px 0 16px -.03em}
+.third .big{font-size:64px;margin:6px 0 14px -.03em}
+.work .at{margin-top:12px}
+.lead .at{margin-top:0}
+.side .bar{--h:20px;margin-bottom:14px}
+.third.work .bar{margin-bottom:12px}
+.next .bar,.side.next .bar{--h:14px;margin:14px 0 0}
+.next .bar i{width:14px}
+.next .note{margin-top:8px}
+.third{grid-column:span 4}
+.half{grid-column:span 6}
+.full-row{grid-column:1/-1}
+.trouble,.offline,.idle{min-height:176px}
+.third .word,.idle .word{margin:16px 0 8px}
+.trouble .bar{margin-top:auto}
+.trouble .note{margin-bottom:12px}
+.failed{background:var(--trouble);color:#000}
+.failed .cap b{background:#000;color:var(--m);border-radius:5px;padding:3px 5px 3px 7px;margin:-3px 0 -3px -3px}
+.failed .cap span,.failed .note{color:#000}
+.failed .bar i{background:#000}
+.failed .bar::after{background:rgba(0,0,0,.38)}
+.stalled{box-shadow:inset 0 0 0 3px var(--trouble)}
+.stalled .word{color:var(--trouble)}
+.offline .word,.idle .word{color:var(--dim)}
+.log{grid-column:1/-1;padding-bottom:8px}
+.log h2{font-size:12px;letter-spacing:1.4px;text-transform:uppercase;color:var(--dim);margin-bottom:6px}
+.log ol{list-style:none;padding:0}
+.log li{display:grid;grid-template-columns:150px 110px 1fr 190px 90px;gap:16px;padding:9px 0;align-items:baseline}
+.log .who{color:var(--m);font-size:12px;letter-spacing:1.4px;text-transform:uppercase;font-weight:700;overflow:hidden;text-overflow:ellipsis}
+.log .q{color:var(--dim)}
+.log .q:last-child{text-align:right}
+.log .f{font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+@media(max-width:1000px){
+  .lead,.side,.half{grid-column:1/-1}
+  .side.tall{grid-row:auto}
+}
+@media(max-width:640px){
+  body{padding:10px}
+  header{padding:4px 4px 12px;gap:12px}
+  header img{height:22px}
+  header time{font-size:16px}
+  header a{padding:6px 9px;font-size:13px}
+  .tile{padding:13px 14px}
+  .third{grid-column:1/-1}
+  .trouble,.offline,.idle{min-height:0}
+  .third .word,.idle .word{font-size:36px;margin:12px 0 6px}
+  .name,.lead .name{font-size:18px}
+  .when{padding:14px 0 16px}
+  .when .at{font-size:15px;margin-bottom:8px}
+  .left{display:none}
+  .lead .short{display:inline}
+  .lead .big{font-size:23vw}
+  .lead .bar{--h:30px;margin-bottom:12px}
+  .lead .facts{font-size:16px}
+  .side .big,.third .big{font-size:17vw;margin:6px 0 16px -.03em}
+  .facts,.lead .facts{gap:4px 18px}
+  .log li{grid-template-columns:auto 1fr auto;gap:3px 10px}
+  .log .f{grid-column:1/-1;grid-row:2}
+  .log li .app{display:none}
+}
+</style>
+</head>
+<body>
+<header>
+  <h1><img src="/logo.svg" alt="Renderdeck"></h1>
+  <a id="failed" hidden></a>
+  <time id="clock"></time>
+</header>
+<div id="alert" role="status" hidden></div>
+<main id="main"></main>
+<script src="/jobs.js"></script>
+<script>
+const DAY = 86400, STALE = 20000
+let last = null, freshAt = 0
+const $ = id => document.getElementById(id)
+const el = (tag, cls, ...kids) => {
+  const n = document.createElement(tag)
+  if (cls) n.className = cls
+  n.append(...kids.filter(k => k != null && k !== ''))
+  return n
+}
+const bold = s => el('b', '', s)
+const span = s => {
+  s = Math.max(0, Math.round(s))
+  if (s >= 2 * DAY) return `${Math.floor(s / DAY)} days`
+  if (s < 60) return `${s} s`
+  const m = Math.round(s / 60)
+  return m < 60 ? `${m} min` : m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`
+}
+const time = t => new Date(t * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+const midnight = () => new Date().setHours(0, 0, 0, 0) / 1000
+const when = t => {
+  if (t >= midnight()) return time(t)
+  const days = (midnight() - t) / DAY, d = new Date(t * 1000)
+  return `${d.toLocaleDateString([], days < 6 ? { weekday: 'long' } : { month: 'short', day: 'numeric' })}, ${time(t)}`
+}
+const program = app => ({ Agent: 'Agent job', 'DaVinci Resolve': 'Resolve' })[app] || app
+const paint = (n, machine) => { n.style.setProperty('--m', last.colors?.[machine] || 'var(--text)'); return n }
+const cap = (machine, text) => el('div', 'cap', bold(machine), el('span', '', text))
+const apps = j => j.parts.length || j.apps.length > 1 ? `${j.apps.slice(1).map(program).join(', ')}, agent job` : program(j.app)
+
+function bar(percent, name) {
+  const b = el('div', percent >= 100 ? 'bar full' : 'bar', percent ? el('i') : null)
+  b.style.setProperty('--p', `${Math.min(100, percent || 0)}%`)
+  if (percent != null) { b.role = 'progressbar'; b.ariaValueNow = Math.floor(percent); b.ariaLabel = name }
+  return b
+}
+// The large slot: when it will be done, or how far along it is, or how long it has run. Never a guess.
+function big(j) {
+  if (j.eta_s != null) {
+    const at = new Date(Date.now() + j.eta_s * 1000)
+    const parts = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' }).formatToParts(at)
+    const get = t => parts.find(p => p.type === t)?.value
+    const day = at.getTime() / 1000 < midnight() + DAY ? '' : `, ${at.toLocaleDateString([], { weekday: 'long' })}`
+    return [`Done about${day}`, el('div', 'big', get('hour'), el('u', '', ':'), get('minute'), get('dayPeriod') && el('small', '', get('dayPeriod')))]
+  }
+  if (j.percent != null) return ['Progress', el('div', 'big', `${Math.floor(j.percent)}`, el('small', '', '%'))]
+  if (j.elapsed_s) {
+    const [n, unit] = j.elapsed_s < 60 ? [Math.floor(j.elapsed_s), 's'] : j.elapsed_s < 3600 ? [Math.floor(j.elapsed_s / 60), 'min'] : [(j.elapsed_s / 3600).toFixed(1), 'h']
+    return ['Running for', el('div', 'big', `${n}`, el('small', '', unit))]
+  }
+  return ['', el('div', 'word', 'Started')]
+}
+function facts(j, left) {
+  const f = el('div', 'facts')
+  if (left) f.append(el('span', 'short', bold(left), ' left'))
+  if (j.eta_s != null && j.percent != null) f.append(el('span', '', bold(`${Math.floor(j.percent)}%`)))
+  if (j.stage) f.append(el('span', '', bold(j.stage)))
+  if (j.detail) f.append(el('span', '', j.detail))
+  if (j.frames_total) f.append(el('span', '', 'Frame ', bold(j.frames_done || 0), ` of ${j.frames_total}`))
+  if (j.age_s > 60) f.append(el('span', '', `Last report ${span(j.age_s)} ago`))
+  return f
+}
+function work(j, cls) {
+  const [label, slot] = big(j), left = j.eta_s != null ? span(Math.max(60, j.eta_s)) : ''
+  const t = paint(el('section', `tile work ${cls}`, cap(j.machine, apps(j)), el('div', 'name', j.name)), j.machine)
+  if (cls.startsWith('lead')) t.append(el('div', 'when', el('p', 'at', label), slot, left && el('div', 'left', bold(left), ' left')))
+  else t.append(el('p', 'at', label), slot)
+  t.append(bar(j.percent, j.name), facts(j, left))
+  for (const p of j.parts) t.append(el('p', 'note', `${program(p.app)}: ${p.name}${p.percent != null ? `, ${Math.floor(p.percent)}%` : ''}`))
+  return t
+}
+function queued(j, cls, jobs) {
+  // Resolve works through its queue one at a time; nothing else says what a job is waiting for.
+  const before = j.app === 'DaVinci Resolve' && jobs.find(o => o.machine === j.machine && o.app === j.app && o.state !== 'queued')
+  return paint(el('section', `tile next ${cls}`, cap(j.machine, `${apps(j)}, queued`), el('div', 'name', j.name),
+    el('div', 'bar', el('i')), el('p', 'note', before ? `Waits for ${before.name}` : status(j))), j.machine)
+}
+function stalled(j, cls) {
+  const where = j.frames_total ? `, frame ${j.frames_done || 0} of ${j.frames_total}` : ''
+  return paint(el('section', `tile trouble stalled ${cls}`, cap(j.machine, apps(j)), el('div', 'word', 'Stalled'),
+    el('p', 'note', j.name + where, el('br'), j.quiet_s ? `Nothing new for ${span(j.quiet_s)}` : 'It has stopped making progress'), bar(j.percent, j.name)), j.machine)
+}
+function failed(h, cls) {
+  const t = paint(el('section', `tile trouble failed ${cls}`, cap(h.machine, program(h.app)), el('div', 'word', 'Failed'),
+    el('p', 'note', `${h.name}, ${when(h.ts)}`, h.error && el('br'), h.error && String(h.error).slice(0, 300))), h.machine)
+  return t
+}
+function offline(machine, rows, all, cls) {
+  const age = Math.min(...rows.map(r => r.age_s))
+  return paint(el('section', `tile offline ${cls}`, cap(machine, all ? '' : rows.map(r => program(r.app)).join(', ')), el('div', 'word', 'Offline'),
+    el('p', 'note', `Last report ${when(last.now - age)}`)), machine)
+}
+const WORDS = { failed: 'failed', cancelled: 'stopped' }
+function log(rows) {
+  const today = rows.length && rows.every(h => h.ts >= midnight())
+  return el('section', 'tile log', el('h2', '', today ? 'Finished today' : 'Finished'), el('ol', '', ...rows.map(h => paint(el('li', '',
+    el('span', '', when(h.ts)), el('span', 'who', h.machine), el('span', 'f', h.name),
+    el('span', 'q app', program(h.app) + (WORDS[h.state] ? `, ${WORDS[h.state]}` : '')), el('span', 'q', h.elapsed_s ? span(h.elapsed_s) : '')), h.machine))))
+}
+
+function draw() {
+  $('clock').textContent = time(Date.now() / 1000)
+  const old = Date.now() - freshAt > STALE
+  document.body.classList.toggle('old', old && !!last)
+  $('alert').hidden = !old
+  $('alert').textContent = last ? `Can't reach the server. This is from ${time(freshAt / 1000)}.` : 'Connecting to the server…'
+  if (!last) return
+  const jobs = liveJobs(last.machines), history = last.history.filter(h => !h.covered)
+  const running = jobs.filter(j => j.state === 'rendering').sort((a, b) =>
+    (a.eta_s ?? Infinity) - (b.eta_s ?? Infinity) || (b.percent ?? -1) - (a.percent ?? -1))
+  // A failure stays up for a day, or until the same job has finished properly.
+  const bad = history.filter(h => h.state === 'failed' && last.now - h.ts < DAY &&
+    !history.some(o => o.state === 'complete' && o.machine === h.machine && o.name === h.name && o.ts > h.ts))
+  const by = Map.groupBy(last.machines, m => m.machine)
+  const make = [
+    ...running.slice(1).map(j => cls => work(j, cls)),
+    ...jobs.filter(j => j.state === 'queued').map(j => cls => queued(j, cls, jobs)),
+    ...bad.map(h => cls => failed(h, cls)),
+    ...jobs.filter(j => j.state === 'stalled').map(j => cls => stalled(j, cls)),
+    ...[...by].map(([name, rows]) => [name, rows.filter(r => !r.online), rows.length]).filter(([, off]) => off.length)
+      .map(([name, off, n]) => cls => offline(name, off, off.length === n, cls)),
+  ]
+  const beside = running.length ? running.length - 1 + jobs.filter(j => j.state === 'queued').length : 0
+  const side = Math.min(2, beside), tiles = []
+  if (running.length) tiles.push(work(running[0], side ? 'lead' : 'lead wide'))
+  else {
+    const on = [...by].filter(([, rows]) => rows.some(r => r.online)).map(([name]) => name)
+    tiles.push(el('section', 'tile idle full-row', el('div', 'cap', el('span', '', 'Now')), el('div', 'word', 'Nothing rendering'),
+      el('p', 'note', on.length ? `Online: ${on.join(', ')}` : 'No machines online')))
+  }
+  make.forEach((f, i) => {
+    if (i < side) return tiles.push(f(side === 1 ? 'side tall' : 'side'))
+    const n = make.length - side, k = i - side, over = n % 3
+    tiles.push(f(k >= n - over ? (over === 1 ? 'third full-row' : 'third half') : 'third'))
+  })
+  tiles.push(log(history.filter(h => !bad.includes(h)).slice(0, 25)))
+  $('main').replaceChildren(...tiles)
+  $('failed').hidden = !bad.length
+  $('failed').textContent = `${bad.length} failed`
+  const first = document.querySelector('.failed')
+  if (first) { first.id = 'first-failed'; $('failed').href = '#first-failed' }
+}
+async function poll() {
+  try {
+    const r = await fetch('/api/state', { cache: 'no-store', signal: AbortSignal.timeout(8000) })
+    if (r.ok) { last = await r.json(); freshAt = Date.now() }
+  } catch {}
+  draw()
+  setTimeout(poll, 5000)
+}
+poll()
+</script>
+</body>
+</html>

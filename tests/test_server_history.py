@@ -21,10 +21,9 @@ def load_server():
 class ServerHistoryTest(unittest.TestCase):
     def test_history_table_identifies_the_rendering_application(self) -> None:
         server = load_server()
-        self.assertIn('>Program</th>', server.PAGE)
-        self.assertIn("a==='DaVinci Resolve'?'Resolve'", server.PAGE)
-        self.assertIn("a==='After Effects'?'AE'", server.PAGE)
-        self.assertIn('${esc(appLabel(r.app))}', server.PAGE)
+        jobs = Path(server.PAGE).with_name("jobs.js").read_text()
+        self.assertIn("'DaVinci Resolve': 'Resolve', 'After Effects': 'AE'", jobs)
+        self.assertIn("program(h.app)", Path(server.PAGE).read_text())
 
     def test_report_validation_bounds_untrusted_fields(self) -> None:
         server = load_server()
@@ -63,7 +62,7 @@ class ServerHistoryTest(unittest.TestCase):
             "jobs": [{"id": "rq1", "name": "Master", "state": "queued"}],
         })
         self.assertEqual(jobs[0]["state"], "queued")
-        self.assertIn("'queued','rendering','stalled'", server.PAGE)
+        self.assertIn("'queued', 'rendering', 'stalled'", Path(server.PAGE).with_name("jobs.js").read_text())
 
     def test_later_report_refreshes_metadata_without_duplicate_or_new_timestamp(self) -> None:
         server = load_server()
