@@ -135,7 +135,7 @@ def title(folder, job_name=None):
     if job_name and job_name not in RENDERS:
         return job_name
     parts = [p for p in Path(folder).parts if p != "/"] if folder else []
-    if not parts:
+    if not parts or re.match(r"tmp[\w.]{6,}$", parts[-1]):
         return "Baku render"
     return f"{parts[-2]} / {parts[-1]}" if parts[-1].lower() in GENERIC and len(parts) > 1 else parts[-1]
 
