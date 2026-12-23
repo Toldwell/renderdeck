@@ -1,0 +1,9 @@
+{
+  "name": "renderdeck-opencode",
+  "version": "0.1.0",
+  "description": "Renderdeck in OpenCode Desktop: a side panel and a title bar indicator for renders and jobs",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/Toldwell/renderdeck.git", "directory": "opencode-plugin" },
+  "exports": { "./gui-experimental": "./plugin.toml" },
+  "files": ["plugin.toml", "*.js", "icons"]
+}

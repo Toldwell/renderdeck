@@ -198,6 +198,8 @@ metadata cannot be reconstructed safely from process state alone.
 | `GET /` | dashboard |
 | `GET /panel` | narrow live view for an app's side panel; follows the system's light or dark setting |
 
+OpenCode Desktop users can have the same view as a native panel: see [opencode-plugin](opencode-plugin/README.md).
+
 ## Notifications
 
 Optional. Configure an [ntfy](https://ntfy.sh) topic in the config and watchers

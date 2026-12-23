@@ -1,0 +1,14 @@
+id = "renderdeck"
+name = "Renderdeck"
+version = "0.1.0"
+contract = "1.22"
+description = "Renders and jobs from your Renderdeck server, in a side panel and a small title bar indicator. Read-only."
+entry = "init.js"
+app = "app.js"
+capabilities = ["network"]
+homepage = "https://github.com/Toldwell/renderdeck"
+license = "MIT"
+
+[[stores]]
+name = "prefs"
+scope = "global"
