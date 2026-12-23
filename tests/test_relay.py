@@ -3,8 +3,10 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import os
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -37,6 +39,18 @@ class Relay(unittest.TestCase):
             # Apple's Python caches bytecode in ~/Library unless it is started with -B.
             self.assertEqual(os.listdir(home), [])
         self.assertEqual(got, [{"machine": "Edit Bay 2", "app": "Baku", "jobs": []}])
+
+    def test_a_silent_connection_behind_a_wrapper_is_dropped(self) -> None:
+        relay = load()
+        relay.QUIET = 0.5
+        with tempfile.TemporaryDirectory() as tmp:
+            pid = Path(tmp) / "pid"
+            wrapper = f"sleep 60 & echo $! > {pid}; wait; true"      # the sleep is the real ssh
+            started = time.time()
+            relay.watch({"machine": "x", "watcher": "baku", "ssh": ["bash", "-c", wrapper]}, self.fail)
+            self.assertLess(time.time() - started, 10)
+            time.sleep(0.2)
+            self.assertNotEqual(subprocess.run(["kill", "-0", pid.read_text().strip()], capture_output=True).returncode, 0)
 
     def test_the_token_is_not_sent(self) -> None:
         self.assertNotIn("token-value", load().bundle("resolve", "Edit Bay 2"))

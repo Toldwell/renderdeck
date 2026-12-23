@@ -20,6 +20,8 @@ does, its row ages and turns offline like any other machine's.
 
 import argparse
 import json
+import os
+import signal
 import subprocess
 import sys
 import threading
@@ -64,11 +66,23 @@ exec(compile(code, "renderdeck-{watcher}", "exec"), {{"__name__": "__main__", "_
 """
 
 
+RUNNING = set()
+
+
+def stop(p, sig=signal.SIGTERM):
+    """The whole group: "ssh" may be a wrapper script, and killing only that leaves the real ssh running."""
+    try:
+        os.killpg(p.pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def watch(entry, forward):
     """Run the watcher over SSH until it stops. Forwards each report it prints."""
     p = subprocess.Popen([*entry["ssh"], f"{entry.get('python', 'python3')} -B -"], stdin=subprocess.PIPE,
-                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    alarm = threading.Timer(QUIET, p.kill)
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    RUNNING.add(p)
+    alarm = threading.Timer(QUIET, stop, [p])
     alarm.start()
     try:
         p.stdin.write(bundle(entry["watcher"], entry["machine"]))
@@ -77,15 +91,21 @@ def watch(entry, forward):
             if not line.startswith("renderdeck-report "):
                 continue
             alarm.cancel()
-            alarm = threading.Timer(QUIET, p.kill)
+            alarm = threading.Timer(QUIET, stop, [p])
             alarm.start()
             body = json.loads(line.split(" ", 1)[1])
             # Only what this entry is for: the other end doesn't get to speak for another machine.
             forward({"machine": entry["machine"], "app": APPS[entry["watcher"]], "jobs": body["jobs"]})
     finally:
         alarm.cancel()
-        p.kill()
+        stop(p)
+        try:
+            p.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
+        stop(p, signal.SIGKILL)
         p.wait()
+        RUNNING.discard(p)
 
 
 def serve(entry, forward):
@@ -106,6 +126,12 @@ def main():
     for e in entries:
         if e.get("watcher") not in APPS:
             sys.exit(f"{e.get('machine')}: can't relay watcher {e.get('watcher')!r}")
+    def quit_(*_):
+        for p in list(RUNNING):
+            stop(p)
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, quit_)
     for e in entries:
         threading.Thread(target=serve, args=(e, lambda body: send(body, cfg)), daemon=True).start()
     while True:
