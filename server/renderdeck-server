@@ -16,7 +16,7 @@ which is the same class of mistake as reading a finished render as a dead one.
 
 Endpoints
     POST /api/report   {machine, app, jobs:[...]}   Bearer token
-    GET  /api/state    combined JSON
+    GET  /api/state    combined JSON. Folder paths are left out unless the token is sent
     GET  /             dashboard
     GET  /panel        narrow live view, for an editor's or agent app's side panel
     GET  /healthz      liveness for Gatus
@@ -204,7 +204,8 @@ def db():
     # Side tables rather than new columns, so an older server still runs on this database.
     c.execute("CREATE TABLE IF NOT EXISTS watcher(machine TEXT, app TEXT, version TEXT, PRIMARY KEY(machine, app))")
     c.execute("CREATE TABLE IF NOT EXISTS color(machine TEXT PRIMARY KEY, name TEXT)")
-    c.execute("CREATE TABLE IF NOT EXISTS covered(machine TEXT, job_id TEXT, PRIMARY KEY(machine, job_id))")
+    c.execute("CREATE TABLE IF NOT EXISTS covered(machine TEXT, job_id TEXT, by_job TEXT,"
+              " PRIMARY KEY(machine, job_id, by_job))")
     return c
 
 
@@ -271,7 +272,7 @@ def record(machine, app, jobs, version=None):
               (machine, app, json.dumps(jobs), now))
     c.execute("REPLACE INTO watcher VALUES(?,?,?)", (machine, app, version))
     for j in jobs:
-        c.executemany("INSERT OR IGNORE INTO covered VALUES(?,?)", [(machine, i) for i in j.get("covers", [])])
+        c.executemany("INSERT OR IGNORE INTO covered VALUES(?,?,?)", [(machine, i, j["id"]) for i in j.get("covers", [])])
         if j.get("state") in ("complete", "failed", "cancelled"):
             # UNIQUE(machine, app, job_id, state) prevents duplicates. Refresh
             # metadata on later reports so adapter improvements (for example,
@@ -341,7 +342,23 @@ def assign_color(c, machine):
     c.execute("INSERT OR IGNORE INTO color VALUES(?,?)", (machine, name))
 
 
-def state():
+# An absolute path up to its last slash: /a/b c/, ~/a/, C:\\a\\, \\\\server\\share\\
+FOLDERS = re.compile(r"""(?<![\w:/\\.])(?:~?/|[A-Za-z]:[\\/]|\\\\)(?=\S)[^\n"<>|]*[/\\]""")
+
+
+def redact(row):
+    """What anyone who can open the page may see: file names, never where they are."""
+    row = dict(row)
+    if row.get("output"):
+        row["output"] = re.split(r"[/\\]", row["output"].rstrip("/\\"))[-1]
+    for field in ("id", "name", "stage", "detail", "error"):
+        if row.get(field):
+            row[field] = FOLDERS.sub("", row[field])
+    return row
+
+
+def state(full=False):
+    """Everything the pages show. `full` keeps output paths, for callers that hold the token."""
     c = db()
     now = time.time()
     machines = []
@@ -356,14 +373,19 @@ def state():
                     if age < STALE else [],
         })
     # 25 a program: agent jobs are frequent enough to push everything else off a shared list.
-    # `covered` marks a render that a supervised job was running, so a view can show just the job.
+    # `covered` marks a render that a supervised job ran, so a view can show just the job. That holds
+    # only while the job is running or once it has finished; if it failed or disappeared, the render
+    # is the record of what happened and is shown again.
+    live = {(m["machine"], j["id"]) for m in machines if m["app"] == AGENT for j in m["jobs"]
+            if j["state"] in ("queued", "rendering", "stalled")}
+    done = set(c.execute("SELECT machine, job_id FROM history WHERE app=? AND state='complete'", (AGENT,)))
+    covered = {(m, i) for m, i, by in c.execute("SELECT machine, job_id, by_job FROM covered") if (m, by) in live | done}
     hist = []
     for (app,) in c.execute("SELECT DISTINCT app FROM history").fetchall():
         hist += [dict(zip(("machine", "app", "name", "state", "elapsed_s", "output", "error", "ts", "covered"),
-                          (*r[:-1], bool(r[-1]))))
-                 for r in c.execute("SELECT h.machine,app,name,state,elapsed_s,output,error,ts,c.job_id IS NOT NULL"
-                                    " FROM history h LEFT JOIN covered c ON c.machine=h.machine AND c.job_id=h.job_id"
-                                    " WHERE app = ? ORDER BY ts DESC LIMIT 25", (app,))]
+                          (*r[:-1], (r[0], r[-1]) in covered)))
+                 for r in c.execute("SELECT machine,app,name,state,elapsed_s,output,error,ts,job_id"
+                                    " FROM history WHERE app = ? ORDER BY ts DESC LIMIT 25", (app,))]
     hist.sort(key=lambda h: h["ts"], reverse=True)
     for m in machines:                         # any that last reported before colors existed
         assign_color(c, m["machine"])
@@ -377,6 +399,10 @@ def state():
     # express "every machine is online" in JSONPath was fragile and silently
     # evaluated false; `offline == 0` is unambiguous and self-documenting.
     offline = sum(1 for m in machines if not m["online"])
+    if not full:
+        hist = [redact(h) for h in hist]
+        for m in machines:
+            m["jobs"] = [redact(j) for j in m["jobs"]]
     return {"machines": machines, "history": hist, "active": active,
             "offline": offline, "colors": colors, "now": now}
 
@@ -399,6 +425,10 @@ class H(BaseHTTPRequestHandler):
 
     def log_message(self, *a):
         pass                                  # don't spam the journal on 5s polls
+
+    def authorized(self):
+        return bool(TOKEN) and hmac.compare_digest(
+            self.headers.get("Authorization", "").encode(), f"Bearer {TOKEN}".encode())
 
     def do_GET(self):
         # Route on the PATH only. Exact-matching self.path meant any query
@@ -429,14 +459,13 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/healthz":
             return self._send(200, '{"ok":true}')
         if self.path == "/api/state":
-            return self._send(200, json.dumps(state()))
+            return self._send(200, json.dumps(state(full=self.authorized())))
         self._send(404, '{"error":"not found"}')
 
     def do_POST(self):
         self.path = urllib.parse.urlsplit(self.path).path or "/"
         if self.path.startswith("/api/forget/"):
-            supplied = self.headers.get("Authorization", "")
-            if not TOKEN or not hmac.compare_digest(supplied, f"Bearer {TOKEN}"):
+            if not self.authorized():
                 self.close_connection = True
                 return self._send(401, '{"error":"unauthorized"}')
             name = urllib.parse.unquote(self.path[len("/api/forget/"):])
@@ -449,8 +478,7 @@ class H(BaseHTTPRequestHandler):
         if self.path != "/api/report":
             self.close_connection = True
             return self._send(404, '{"error":"not found"}')
-        supplied = self.headers.get("Authorization", "")
-        if not TOKEN or not hmac.compare_digest(supplied, f"Bearer {TOKEN}"):
+        if not self.authorized():
             self.close_connection = True
             return self._send(401, '{"error":"unauthorized"}')
         try:

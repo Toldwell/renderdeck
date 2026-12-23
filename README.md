@@ -156,6 +156,8 @@ Every watcher emits exactly this, so notification, history and UI are written on
 
 `state` ∈ `queued | rendering | complete | failed | cancelled | stalled`.
 
+`output` is the full path. The server stores it, but shows folder paths only to callers with the token.
+
 An adapter that knows more can add any of these. All are optional, and older
 watchers and servers ignore them:
 
@@ -190,7 +192,7 @@ metadata cannot be reconstructed safely from process state alone.
 |---|---|
 | `POST /api/report` | a watcher publishes its jobs (Bearer token) |
 | `POST /api/forget/<machine>` | drop a machine that will never report again (Bearer token) |
-| `GET /api/state` | combined JSON |
+| `GET /api/state` | combined JSON; `output` is only the file or folder name unless the request sends the Bearer token |
 | `GET /healthz` | liveness |
 | `GET /` | dashboard |
 | `GET /panel` | narrow live view for an app's side panel; follows the system's light or dark setting |

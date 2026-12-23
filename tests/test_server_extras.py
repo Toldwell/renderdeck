@@ -99,6 +99,51 @@ class Extras(unittest.TestCase):
         self.report(self.finished("Baku", 2))
         self.assertEqual({h["name"]: h["covered"] for h in self.server.state()["history"]}, {"Baku 1": True, "Baku 2": False})
 
+    def test_a_wrapped_render_comes_back_unless_its_job_finished(self) -> None:
+        def hidden() -> bool:
+            return next(h["covered"] for h in self.server.state()["history"] if h["name"] == "Baku 1")
+
+        def agent(state: str | None) -> None:
+            job = {"id": "j", "name": "n", "state": state, "covers": ["1"]}
+            self.report({**AGENT, "jobs": [job] if state else []})
+
+        self.report(self.finished("Baku", 1))
+        for end in ("failed", "cancelled", None):                 # None: the job vanished
+            agent("rendering")
+            self.assertTrue(hidden())
+            agent(end)
+            self.assertFalse(hidden(), end)
+        agent("rendering")
+        db = self.server.db()
+        db.execute("UPDATE snapshot SET ts = ts - 200 WHERE app = 'Agent'")       # its machine went quiet
+        db.commit()
+        db.close()
+        self.assertFalse(hidden())
+        agent("complete")
+        agent(None)
+        self.assertTrue(hidden())
+
+    # ── what public reads show ──
+    def test_folders_never_leave_the_server_without_the_token(self) -> None:
+        mac, win = "/Volumes/Secret Client's; Files/Job 9/Trailer v2.mov", "C:\\Secret Client\\Job 9\\Trailer.mov"
+        for i, (app, path, state) in enumerate((("DaVinci Resolve", mac, "rendering"), ("After Effects", win, "failed"),
+                                                ("Baku", "/Volumes/Secret Client/shot_010/", "complete"))):
+            self.report({"machine": "a", "app": app, "jobs": [
+                {"id": str(i), "name": "n", "state": state, "percent": 5.0, "elapsed_s": 1.0, "output": path,
+                 "error": f"can't write: {path} (disk full)", "detail": f"to {path}"}]})
+        text = json.dumps(self.server.state())
+        for private in ("Secret", "Job 9", "Volumes", "C:"):
+            self.assertNotIn(private, text)
+        outputs = {m["app"]: m["jobs"][0]["output"] for m in self.server.state()["machines"]}
+        self.assertEqual(outputs, {"DaVinci Resolve": "Trailer v2.mov", "After Effects": "Trailer.mov", "Baku": "shot_010"})
+        self.assertIn("can't write: Trailer.mov (disk full)", text)
+        self.assertEqual(self.rows()["a", "DaVinci Resolve"]["jobs"][0]["output"], "Trailer v2.mov")
+        self.assertIn(mac, json.dumps(self.server.state(full=True)))
+
+    def test_redaction_leaves_ordinary_text_alone(self) -> None:
+        for text in ("shot_010 / frames", "1/2 done", "Media offline: A014_C003", "http://example.com/a/b", "24/7 loop / v2"):
+            self.assertEqual(self.server.redact({"name": text})["name"], text)
+
     # ── estimates ──
     def points(self, *rates: float, t: float = 1000.0, p: float = 0.0) -> list:
         out = [(t, p)]
@@ -201,6 +246,9 @@ class Extras(unittest.TestCase):
         for path in ("/jobs.js", "/logo.svg", "/favicon.svg", "/favicon-32.png", "/favicon-16.png", "/apple-touch-icon.png"):
             self.assertEqual(call("GET", path)[0], 200, path)
         self.assertNotIn(b"test-token", call("GET", "/api/state")[1])
+        self.report({**OLD_RESOLVE, "jobs": [{**OLD_RESOLVE["jobs"][0], "output": "/private/place/x.mov"}]})
+        for token, shown in ((None, False), ("wrong", False), ("test-token", True)):
+            self.assertEqual(b"/private/place" in call("GET", "/api/state", token=token)[1], shown)
 
 
 if __name__ == "__main__":
