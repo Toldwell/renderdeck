@@ -23,7 +23,8 @@ Endpoints
 
 Job shape (the common model every adapter emits):
     {id, name, state, percent, elapsed_s, output, error}
-    state: queued | rendering | complete | failed | cancelled | stalled
+    state: queued | rendering | complete | failed | cancelled | stalled | ended
+           ("ended": over, but nothing shows how; `error` may say what was seen)
 
 Optional, for adapters that know more (all may be absent or null):
     stage             what it is doing now, e.g. "Encoding"
@@ -88,7 +89,7 @@ ACTIVE = {"rendering", "stalled"}
 AGENT = "Agent"
 SOURCES = {"DaVinci Resolve": "Resolve", "After Effects": "AE"}
 VERSION = re.compile(r"renderdeck/([\w.+-]{1,40})")
-STATES = {"queued", "rendering", "complete", "failed", "cancelled", "stalled"}
+STATES = {"queued", "rendering", "complete", "failed", "cancelled", "ended", "stalled"}
 MAX_BODY = 256 * 1024
 MAX_JOBS = 500
 
@@ -273,7 +274,7 @@ def record(machine, app, jobs, version=None):
     c.execute("REPLACE INTO watcher VALUES(?,?,?)", (machine, app, version))
     for j in jobs:
         c.executemany("INSERT OR IGNORE INTO covered VALUES(?,?,?)", [(machine, i, j["id"]) for i in j.get("covers", [])])
-        if j.get("state") in ("complete", "failed", "cancelled"):
+        if j.get("state") in ("complete", "failed", "cancelled", "ended"):
             # UNIQUE(machine, app, job_id, state) prevents duplicates. Refresh
             # metadata on later reports so adapter improvements (for example,
             # replacing Resolve's generic `Job 1` with the output filename)

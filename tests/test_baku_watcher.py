@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import socket
 import struct
 import tempfile
@@ -120,7 +121,21 @@ class Baku(unittest.TestCase):
         w.poll(self.now)
         d.jobs = [self.job(state="succeeded", finished_at=self.now)]
         (j,) = w.poll(self.now)
+        self.assertEqual((j["state"], j["stage"]), ("rendering", "Finishing"))      # files may still be landing
+        (j,) = w.poll(self.now + self.mod.SETTLE)
         self.assertEqual((j["state"], j["error"]), ("failed", "Ended with 3 of 10 frames in the output folder"))
+        self.assertEqual(j["ended_at"], self.now)
+
+    def test_last_frame_lands_after_the_end(self) -> None:
+        d, w = self.session(), self.mod.Watcher()
+        d.jobs = [self.job()]
+        self.frames(*range(1, 10))
+        w.poll(self.now)
+        d.jobs = [self.job(state="succeeded", finished_at=self.now)]
+        w.poll(self.now)
+        self.frames(10)
+        (j,) = w.poll(self.now + 5)
+        self.assertEqual((j["state"], j["frames_done"], j["ended_at"]), ("complete", 10, self.now))
 
     def test_failed_and_cancelled(self) -> None:
         d = self.session()
@@ -136,8 +151,87 @@ class Baku(unittest.TestCase):
         w.poll(self.now)
         d.server.close()
         os.unlink(self.home / "a.sock")
-        (j,) = w.poll(self.now)
+        w.poll(self.now)
+        (j,) = w.poll(self.now + self.mod.SETTLE)
         self.assertEqual((j["state"], j["frames_done"]), ("failed", 1))
+        self.assertIn("stopped unexpectedly", j["error"])
+
+    # ── a client waits on batches, each into a temporary folder it deletes as soon as it returns ──
+    def batch(self, d: Daemon, w, t: float, folder: str, start: int, ms: int, seen: int) -> list[dict]:
+        out = self.home / folder
+        out.mkdir(exist_ok=True)
+        for n in range(start, start + seen):
+            p = out / f"frame_{n:04d}.png"
+            p.write_bytes(b"x")
+            os.utime(p, (t, t))
+        d.ping = {"running": {"command": "render.sequence", "ms": ms}, "gpu_queue": None}
+        args = {"out_dir": str(out), "frame_start": start, "frame_end": start + 15}
+        with mock.patch.object(self.mod, "client_args", return_value=args):
+            return w.poll(t)
+
+    def over(self, d: Daemon, folder: str, start: int, saved: int, *after: str) -> None:
+        with d.log.open("a") as f:
+            for n in range(start, start + saved):
+                f.write(f"06:19.211  render           | Saved: '{self.home / folder}/frame_{n:04d}.png'\n")
+            f.writelines(f"[ba-daemon] {line}\n" for line in after)
+        shutil.rmtree(self.home / folder)
+
+    def test_frames_deleted_the_moment_a_render_returns(self) -> None:
+        """Real case: 27 good batches, most listed as failed with 9 to 15 of 16 frames."""
+        d, w = self.session("drive-c147069652"), self.mod.Watcher()
+        self.batch(d, w, self.now, "tmpsezw9onq", 369, 14000, 15)
+        self.over(d, "tmpsezw9onq", 369, 16)
+        jobs = self.batch(d, w, self.now + 5, "tmptp1f658r", 385, 2000, 1)
+        self.assertEqual([(j["name"], j["state"], j["frames_done"], j["error"]) for j in jobs],
+                         [("drive", "complete", 16, None), ("drive", "rendering", 1, None)])
+        self.over(d, "tmptp1f658r", 385, 16, "shutting down (session.shutdown) - dropping Blender to release VRAM")
+        d.server.close()
+        os.unlink(self.home / "sessions/drive-c147069652.json")
+        self.assertEqual([j["state"] for j in w.poll(self.now + 10)], ["complete", "complete"])
+
+    def test_a_stopped_render_is_stopped_not_failed(self) -> None:
+        d, w = self.session(), self.mod.Watcher()
+        self.batch(d, w, self.now, "tmp25qb76sm", 1, 9000, 9)
+        self.over(d, "tmp25qb76sm", 1, 11, "a client disconnected before its reply; its command is cancelled (running: true)")
+        d.ping = {"running": None}
+        (j,) = w.poll(self.now + 5)
+        self.assertEqual((j["state"], j["frames_done"], j["error"]), ("cancelled", 11, None))
+
+    def test_when_nothing_can_tell_it_says_so(self) -> None:
+        d, w = self.session(), self.mod.Watcher()
+        self.batch(d, w, self.now, "tmp25qb76sm", 1, 9000, 15)
+        self.over(d, "tmp25qb76sm", 1, 0)
+        d.ping = {"running": None}
+        w.poll(self.now + 5)
+        (j,) = w.poll(self.now + 5 + self.mod.SETTLE)
+        self.assertEqual((j["state"], j["error"]), ("ended", "15 of 16 frames"))
+
+    def test_a_slow_answer_is_not_a_second_render(self) -> None:
+        """Real case: one render was listed three times, its start seeming to move by 5 seconds."""
+        d, w = self.session(), self.mod.Watcher()
+        first = self.batch(d, w, self.now, "tmporlzw6_x", 337, 2000, 1)
+        clock = time.monotonic
+        with mock.patch.object(self.mod.time, "monotonic", side_effect=[clock(), clock() + 5]):
+            second = self.batch(d, w, self.now + 5, "tmporlzw6_x", 337, 12000, 4)
+        self.assertEqual([j["id"] for j in second], [j["id"] for j in first])
+
+    def test_frame_steps_and_ranges(self) -> None:
+        self.assertEqual(self.mod.expected({"frame_start": 1, "frame_end": 16, "frame_step": 5}), 4)
+        d, w = self.session(), self.mod.Watcher()                  # two workers, one folder, a range each
+        self.frames(*range(1, 11))
+        d.jobs = [self.job(params={"out_dir": str(self.out), "frame_start": a, "frame_end": b}, job_id=str(a), total_frames=n)
+                  for a, b, n in ((1, 6, 6), (7, 12, 6))]
+        self.assertEqual([j["frames_done"] for j in w.poll(self.now)], [6, 4])
+
+    def test_one_missed_answer_is_not_the_end(self) -> None:
+        d, w = self.session(), self.mod.Watcher()
+        d.jobs = [self.job()]
+        self.frames(1)
+        w.poll(self.now)
+        with mock.patch.object(self.mod, "call", return_value=None):
+            self.assertEqual(w.poll(self.now + 5)[0]["state"], "rendering")
+        (j,) = w.poll(self.now + 60)
+        self.assertEqual((j["state"], j.get("stage")), ("rendering", None))
 
     def test_a_render_someone_waits_on(self) -> None:
         d, w = self.session(), self.mod.Watcher()

@@ -112,12 +112,12 @@ function liveJob(j) {
   box.append(meta(`${j.machine}, ${j.apps.map(source).join(' + ')}`, j.elapsed_s ? `${span(j.elapsed_s)} so far` : '', 'faint'))
   for (const p of j.parts) box.append(el('div', 'part', ...work(p, `${source(p.app)}: ${p.name}`)))
   if (j.age_s > LATE) box.append(attention(`${j.machine} last reported ${span(j.age_s)} ago`))
-  else if (j.quiet_s > 60) box.append(meta(`No new output for ${span(j.quiet_s)}`, '', 'faint'))
+  else if (j.quiet_s > 60) box.append(meta(`Last output ${span(j.quiet_s)} ago`, '', 'faint'))
   return box
 }
 function doneJob(j) {
   const box = el('div', 'job',
-    el('div', 'line', el('span', 'name', j.name), el('span', j.state === 'failed' ? 'right bad' : 'right', DONE[j.state] || j.state)),
+    el('div', 'line', el('span', 'name', j.name), el('span', j.state === 'failed' ? 'right bad' : 'right', DONE[j.state] || (j.error ? `Ended, ${j.error}` : 'Ended'))),
     meta(`${j.machine}, ${source(j.app)}${j.elapsed_s ? `, took ${span(j.elapsed_s)}` : ''}`, when(j.ts), 'faint'))
   if (j.state === 'failed' && j.error) box.append(el('div', 'meta bad', String(j.error).slice(0, 300)))
   return box

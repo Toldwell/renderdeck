@@ -228,12 +228,12 @@ function offline(machine, rows, all, cls) {
   return paint(el('section', `tile offline ${cls}`, cap(machine, all ? '' : rows.map(r => program(r.app)).join(', ')), el('div', 'word', 'Offline'),
     el('p', 'note', `Last report ${when(last.now - age)}`)), machine)
 }
-const WORDS = { failed: 'failed', cancelled: 'stopped' }
+const WORDS = { failed: 'failed', cancelled: 'stopped', ended: 'ended' }
 function log(rows) {
   const today = rows.length && rows.every(h => h.ts >= midnight())
   return el('section', 'tile log', el('h2', '', today ? 'Finished today' : 'Finished'), el('ol', '', ...rows.map(h => paint(el('li', '',
     el('span', '', when(h.ts)), el('span', 'who', h.machine), el('span', 'f', h.name),
-    el('span', 'q app', program(h.app) + (WORDS[h.state] ? `, ${WORDS[h.state]}` : '')), el('span', 'q', h.elapsed_s ? span(h.elapsed_s) : '')), h.machine))))
+    el('span', 'q app', program(h.app) + (WORDS[h.state] ? `, ${WORDS[h.state]}` : '') + (h.state === 'ended' && h.error ? `, ${h.error}` : '')), el('span', 'q', h.elapsed_s ? span(h.elapsed_s) : '')), h.machine))))
 }
 
 function draw() {

@@ -15,8 +15,8 @@ inventing a number.
 
 from __future__ import annotations
 
-STATES = ("queued", "rendering", "complete", "failed", "cancelled", "stalled")
-TERMINAL = ("complete", "failed", "cancelled")
+STATES = ("queued", "rendering", "complete", "failed", "cancelled", "ended", "stalled")
+TERMINAL = ("complete", "failed", "cancelled", "ended")
 
 
 def job(id, name, state, percent=None, elapsed_s=None, output=None, error=None) -> dict:

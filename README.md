@@ -154,7 +154,8 @@ Every watcher emits exactly this, so notification, history and UI are written on
  "percent": 42.5, "elapsed_s": 900, "output": "/path", "error": null}
 ```
 
-`state` ∈ `queued | rendering | complete | failed | cancelled | stalled`.
+`state` ∈ `queued | rendering | complete | failed | cancelled | stalled | ended`. `ended` is for
+a job that is over when nothing shows how it went; put what was seen (`15 of 16 frames`) in `error`.
 
 `output` is the full path. The server stores it, but shows folder paths only to callers with the token.
 

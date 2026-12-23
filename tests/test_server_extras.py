@@ -124,6 +124,18 @@ class Extras(unittest.TestCase):
         agent(None)
         self.assertTrue(hidden())
 
+    def test_ended_is_kept_in_history_and_is_not_a_failure(self) -> None:
+        self.report({"machine": "a", "app": "Baku", "jobs": [
+            {"id": "1", "name": "n", "state": "ended", "percent": 93.0, "elapsed_s": 9.0, "error": "15 of 16 frames"}]})
+        self.assertEqual([(h["state"], h["error"]) for h in self.server.state()["history"]], [("ended", "15 of 16 frames")])
+        self.assertEqual(self.server.state()["active"], 0)
+
+    def test_being_quiet_does_not_change_the_state(self) -> None:
+        self.report({"machine": "a", "app": "Agent", "jobs": [
+            {"id": "1", "name": "n", "state": "rendering", "percent": None, "elapsed_s": 900.0, "quiet_s": 600}]})
+        self.assertEqual(self.server.state()["machines"][0]["jobs"][0]["state"], "rendering")
+        self.assertNotIn("No new output", (Path(__file__).parents[1] / "server/panel.html").read_text(encoding="utf-8"))
+
     # ── what public reads show ──
     def test_folders_never_leave_the_server_without_the_token(self) -> None:
         mac, win = "/Volumes/Secret Client's; Files/Job 9/Trailer v2.mov", "C:\\Secret Client\\Job 9\\Trailer.mov"
