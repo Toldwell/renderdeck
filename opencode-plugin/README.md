@@ -38,8 +38,10 @@ Restart the app after changing it.
 
 - **Open it** from the indicator, **+ > Renders** in the side panel, or `Show Renders` in the command
   palette (`/renders` in the composer). The pin keeps it at the window's right edge across sessions.
-- The indicator shows only while something is running. With several jobs, the percent is their average.
-- Its icon turns red when a job fails, until you open the panel. There are no notifications or sounds.
+- The indicator shows while something is running. With several jobs, the percent is their average.
+- When a job fails its icon turns red, and it stays as `1 failed` if nothing is running, until you open
+  the panel. Jobs that were stopped, or that ended without a clear result, don't count. There are no
+  notifications or sounds.
 - When the server can't be reached, the last data stays, dimmed, with its age.
 
 It polls once for the whole app: every 2 seconds with the panel open and something running, up to

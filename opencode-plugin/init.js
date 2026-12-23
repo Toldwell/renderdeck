@@ -9,6 +9,7 @@ const WIDTH = 320, MIN_WIDTH = 260, MAX_WIDTH = 400;
 const STALE = 45000;       // ms; the slowest normal poll is 30 s
 const GONE = 600000;       // ms without news before the indicator stops claiming anything is running
 const BEAT = 4;            // seconds between "a panel is showing" notes to app.js
+const KEPT = 200;          // seen failures to remember; the server lists far fewer
 const SETUP = "https://github.com/Toldwell/renderdeck/tree/main/opencode-plugin#set-the-address";
 
 const META = Object.freeze({ size: 11, lineHeight: 16, tabular: true });
@@ -21,7 +22,8 @@ module.exports = plugin.defineWindow((ctx) => {
     const Store = ctx.GetService("Store");
     const System = ctx.GetService("System");
 
-    const prefs = Store.Value("prefs", { pinned: false, hidden: false, width: WIDTH, seen: -1 });
+    const prefs = Store.Value("prefs", { pinned: false, hidden: false, width: WIDTH });
+    const seen = Store.Value("seen", { since: 0, keys: [] });
     const feed = Store.Memory("feed", { set: true, state: null, freshAt: 0, problem: "" });
     const app = ctx.GetService("Contracts").Use("renderdeck");
     const changed = ctx.CreateSignal();
@@ -78,12 +80,16 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     // ---- What there is to say ----
-    const lastFailure = () => {
-        const { state } = feed.Get();
-        return state ? Math.max(0, ...state.history.filter((j) => j.state === "failed" && !j.covered).map((j) => j.ts)) : 0;
-    };
+    const failureKey = (j) => `${j.machine}/${j.app}/${j.name}/${j.ts}`;
+    /** Failures nobody has opened the panel on yet. "Stopped" and "Ended" don't count. */
+    function newFailures() {
+        const { state } = feed.Get(), { since, keys } = seen.Get();
+        if (!state || !since) return [];
+        return state.history.filter((j) => j.state === "failed" && !j.covered && j.ts > since && !keys.includes(failureKey(j)));
+    }
     function markSeen() {
-        if (feed.Get().state && lastFailure() > prefs.Get().seen) save({ seen: lastFailure() });
+        const fresh = newFailures();
+        if (fresh.length) seen.Set({ ...seen.Get(), keys: [...seen.Get().keys, ...fresh.map(failureKey)].slice(-KEPT) });
     }
     const age = () => Date.now() - feed.Get().freshAt;
     const stale = () => !!feed.Get().problem || age() > STALE;
@@ -168,16 +174,18 @@ module.exports = plugin.defineWindow((ctx) => {
     // ---- The indicator ----
     /** What the title bar says, or null for nothing. */
     function indicator() {
-        const { state, freshAt } = feed.Get();
-        if (!state || !freshAt || age() > GONE) return null;
-        const jobs = liveJobs(state.machines).filter((j) => j.state !== "queued");
-        if (!jobs.length) return null;
+        const { state } = feed.Get();
+        if (!state) return null;
+        const jobs = age() > GONE ? [] : liveJobs(state.machines).filter((j) => j.state !== "queued");
+        const failed = showing() ? 0 : newFailures().length;
+        if (!jobs.length && !failed) return null;
         const known = jobs.filter((j) => j.percent != null);
-        const percent = known.length ? `, ${Math.floor(known.reduce((n, j) => n + j.percent, 0) / known.length)}%` : "";
+        const percent = known.length && !stale() ? `, ${Math.floor(known.reduce((n, j) => n + j.percent, 0) / known.length)}%` : "";
         const word = jobs.every((j) => j.app === "Agent" && j.apps.length === 1) ? "running" : "rendering";
-        const failed = prefs.Get().seen >= 0 && lastFailure() > prefs.Get().seen;
-        const text = `${jobs.length} ${word}${stale() ? "" : percent}`;
-        return { text, failed, stale: stale(), label: `${text}${failed ? ", a job has failed" : ""}${stale() ? ", out of date" : ""}. Show renders` };
+        const failures = `${failed} failed`;
+        const text = jobs.length ? `${jobs.length} ${word}${percent}` : failures;
+        const label = [text, failed && jobs.length && failures, stale() && "out of date"].filter(Boolean).join(", ");
+        return { text, failed, failures, stale: stale(), label: `${label}. Show renders` };
     }
     ctx.AddSlot({
         id: "indicator",
@@ -186,6 +194,7 @@ module.exports = plugin.defineWindow((ctx) => {
         render: () => {
             feed.Version();
             prefs.Version();
+            seen.Version();
             const i = indicator();
             return i && ui.pill({
                 key: "renderdeck-indicator",
@@ -194,7 +203,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 tone: i.failed ? "danger" : undefined,
                 opacity: i.stale ? 0.5 : 1,
                 label: i.label,
-                help: i.failed ? "A job has failed" : i.stale ? "Out of date" : "Renders",
+                help: i.failed ? i.failures : i.stale ? "Out of date" : "Renders",
                 onPress: open,
             });
         },
@@ -260,8 +269,6 @@ module.exports = plugin.defineWindow((ctx) => {
 
     // ---- Keeping up ----
     feed.Changed.Connect(() => {
-        // Failures from before the plugin was first used aren't news.
-        if (prefs.Get().seen < 0 && feed.Get().state) save({ seen: lastFailure() });
         if (showing()) markSeen();
     });
     App.VisibilityChanged.Connect((visible) => {

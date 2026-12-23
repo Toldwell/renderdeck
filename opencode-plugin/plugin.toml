@@ -12,3 +12,7 @@ license = "MIT"
 [[stores]]
 name = "prefs"
 scope = "global"
+
+[[stores]]
+name = "seen"
+scope = "global"

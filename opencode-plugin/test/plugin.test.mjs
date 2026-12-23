@@ -22,11 +22,11 @@ const failed = (ts) => ({ machine: "A", app: "After Effects", name: "Titles", st
 const RENDERING = [machine("A", "DaVinci Resolve", [job("Film", { percent: 60 }), job("Later", { state: "queued" })]), machine("B", "After Effects", [job("Titles", { percent: 77 })])];
 
 /** One app, with both halves running. `reply` answers each request. */
-function host({ url = "http://deck:8090", reply }) {
+function host({ url = "http://deck:8090", reply, disk = {} }) {
     const h = { requests: [], timers: [], slots: {}, commands: {}, opened: [], panel: "closed", route: { kind: "session", sessionId: "s" }, provided: {} };
     const signal = () => { const fs = []; return { Connect: (f) => fs.push(f), Fire: (...a) => fs.forEach((f) => f(...a)), Version: () => 0 }; };
     const stores = {};
-    const value = (name, initial) => stores[name] ||= (() => {
+    const store = (kept) => (name, initial) => kept[name] ||= (() => {
         let v = initial; const Changed = signal();
         return { Get: () => v, Set: (x) => { v = structuredClone(x); Changed.Fire(v); }, Version: () => 0, Changed };
     })();
@@ -36,7 +36,7 @@ function host({ url = "http://deck:8090", reply }) {
         Contracts: { Provide: (id, v) => { h.provided[id] = v; }, Use: (id) => ({ Get: () => h.provided[id] }) },
         Http: { FetchAsync: async (r) => { h.requests.push(r.url); return reply(); } },
         Layout: { Narrow: () => false, PanelState: () => h.panel, OpenPanel: () => { h.panel = "visible"; }, ClosePanel: () => { h.panel = "closed"; } },
-        Store: { Value: value, Memory: value },
+        Store: { Value: store(disk), Memory: store(stores) },
         System: { UtcOffset: () => 0, OpenExternal() {} },
     };
     globalThis.task = {
@@ -47,6 +47,12 @@ function host({ url = "http://deck:8090", reply }) {
         AddSlot: (s) => { h.slots[s.id] = s; }, AddCommand: (c) => { h.commands[c.id] = c; } };
     require("../app.js")(ctx);
     require("../init.js")(ctx);
+    h.openWindow = () => {
+        const w = { slots: {} };
+        require("../init.js")({ ...ctx, AddPanel() {}, AddCommand() {}, AddSlot: (s) => { w.slots[s.id] = s; } });
+        w.pill = () => w.slots.indicator.render()?.props ?? null;
+        return w;
+    };
     h.settle = () => new Promise((r) => setTimeout(r, 5));
     h.poll = async () => { const t = h.timers.find((x) => x.s !== 4); t.cancel(); t.f(); await h.settle(); };
     h.wait = () => h.timers.find((x) => x.s !== 4).s;
@@ -90,19 +96,66 @@ test("the indicator counts what is running and hides when nothing is", async () 
     assert.equal(h.pill(), null);
 });
 
-test("a new failure tints the indicator until the panel is opened; old ones don't", async () => {
-    let state = feedOf(RENDERING, [failed(100)]);
+const NOW = 1e6, DAY = 86400;
+const at = (history, machines = []) => ({ now: NOW + Math.random(), machines, history });
+
+test("a failure shows until the panel is opened, running or not", async () => {
+    let state = at([failed(NOW - 60)]);
     const h = host({ reply: () => ok(state) });
     await h.settle();
-    assert.equal(h.pill().tone, undefined);
-    state = feedOf(RENDERING, [failed(200), failed(100)]);
+    assert.deepEqual([h.pill().text, h.pill().tone], ["1 failed", "danger"]);
+    state = at([failed(NOW - 60)], RENDERING);
     await h.poll();
-    assert.equal(h.pill().tone, "danger");
+    assert.deepEqual([h.pill().text, h.pill().tone], ["2 rendering, 68%", "danger"]);
+    assert.match(h.pill().label, /1 failed/);
+    state = at([failed(NOW - 30), failed(NOW - 60)]);
+    await h.poll();
+    assert.equal(h.pill().text, "2 failed");
     h.pill().onPress();
     await h.settle();
     assert.equal(h.panel, "visible");
-    assert.equal(h.pill().tone, undefined);
+    assert.equal(h.pill(), null);
     assert.match(h.text(), /Failed.*No footage/);
+    h.panel = "closed";
+    assert.equal(h.pill(), null);
+    state = at([failed(NOW - 30), failed(NOW - 60), failed(NOW - 90)]);
+    await h.poll();
+    assert.equal(h.pill().text, "1 failed", "reported late, with an earlier end time");
+});
+
+test("seen failures stay seen after a restart and in other windows; unseen ones stay", async () => {
+    const disk = {}, state = at([failed(NOW - 60)]);
+    let h = host({ disk, reply: () => ok(state) });
+    await h.settle();
+    h = host({ disk, reply: () => ok({ ...state, now: NOW + 3 * DAY }) });
+    await h.settle();
+    assert.equal(h.pill().text, "1 failed", "still unseen days later");
+    const other = h.openWindow();
+    assert.equal(other.pill().text, "1 failed");
+    h.commands.open.run();
+    await h.settle();
+    h.panel = "closed";
+    assert.equal(other.pill(), null);
+    h = host({ disk, reply: () => ok(state) });
+    await h.settle();
+    assert.equal(h.pill(), null);
+});
+
+test("old failures, stops and unclear endings aren't news", async () => {
+    const other = (state) => ({ ...failed(NOW - 5), state, error: "logs say nothing" });
+    const h = host({ reply: () => ok(at([other("cancelled"), other("ended"), other("complete"), { ...failed(NOW - 5), covered: true }, failed(NOW - DAY - 60)])) });
+    await h.settle();
+    assert.equal(h.pill(), null);
+});
+
+test("a failure outlasts a lost server, but running jobs don't forever", async () => {
+    let reply = () => ok(at([failed(NOW - 60)], RENDERING));
+    const h = host({ reply: () => reply() });
+    await h.settle();
+    reply = () => ({ ok: false, status: 0 });
+    await h.poll();
+    h.stores.feed.Set({ ...h.stores.feed.Get(), freshAt: Date.now() - 700000 });
+    assert.equal(h.pill().text, "1 failed");
 });
 
 test("one poll at a time, fast only while a panel is showing", async () => {

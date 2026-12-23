@@ -7,6 +7,7 @@ const { liveJobs } = require("./jobs");
 const TIMEOUT = 20;      // seconds; a slow answer beats none
 const WATCHED = 12000;   // ms a window's last word that its panel is showing holds for
 const MAX_RETRY = 60;
+const DAY = 86400;
 
 /** The server's address from the plugin's options, with or without /panel, or "" if there is none. */
 function address(options) {
@@ -27,8 +28,10 @@ module.exports = plugin.defineApp((ctx) => {
     const feed = Store.Memory("feed", { set: true, state: null, freshAt: 0, problem: "" });
     const Contracts = ctx.GetService("Contracts");
 
-    let timer = null, busy = false, failures = 0, seen = 0;
-    const watched = () => Date.now() - seen < WATCHED;
+    const seen = Store.Value("seen", { since: 0, keys: [] });
+
+    let timer = null, busy = false, failures = 0, watchedAt = 0;
+    const watched = () => Date.now() - watchedAt < WATCHED;
 
     async function poll() {
         if (busy) return;
@@ -53,6 +56,8 @@ module.exports = plugin.defineApp((ctx) => {
             next = { set: true, state: state || was.state, freshAt: moved ? Date.now() : was.freshAt, problem };
         }
         failures = next.problem ? failures + 1 : 0;
+        // First use: failures from more than a day ago aren't news.
+        if (next.state && !seen.Get().since) seen.Set({ since: next.state.now - DAY, keys: [] });
         feed.Set(next);
         busy = false;
         const running = next.state ? liveJobs(next.state.machines).length > 0 : false;
@@ -65,7 +70,7 @@ module.exports = plugin.defineApp((ctx) => {
     Contracts.Provide("renderdeck", {
         watching() {
             const opened = !watched();
-            seen = Date.now();
+            watchedAt = Date.now();
             if (opened) task.defer(poll);      // don't make a new panel wait out the slow interval
         },
     });
