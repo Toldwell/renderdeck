@@ -38,7 +38,7 @@ QUIET = 120       # reconnect after this long without a report
 
 
 def bundle(watcher, machine):
-    """One Python program holding the package and the watcher, for `python3 -` on the other end."""
+    """One Python program holding the package and the watcher, for `python3 -B -` on the other end."""
     parts = {m: (ROOT / "renderdeck" / f"{m}.py").read_text(encoding="utf-8") for m in MODULES}
     parts["__init__"] = (ROOT / "renderdeck/__init__.py").read_text(encoding="utf-8")
     code = (ROOT / "watchers" / f"renderdeck-{watcher}").read_text(encoding="utf-8")
@@ -46,7 +46,7 @@ def bundle(watcher, machine):
 parts, code = json.loads({json.dumps(json.dumps([parts, code]))})
 os.environ.update(RENDERDECK_COLLECTOR="stdout:", RENDERDECK_MACHINE={machine!r}, RENDERDECK_BUILD={renderdeck.build()!r},
                   RENDERDECK_CONFIG="/nonexistent/renderdeck")
-sys.dont_write_bytecode = True
+
 class Finder:
     @staticmethod
     def find_spec(name, path=None, target=None):
@@ -66,7 +66,7 @@ exec(compile(code, "renderdeck-{watcher}", "exec"), {{"__name__": "__main__", "_
 
 def watch(entry, forward):
     """Run the watcher over SSH until it stops. Forwards each report it prints."""
-    p = subprocess.Popen([*entry["ssh"], f"{entry.get('python', 'python3')} -"], stdin=subprocess.PIPE,
+    p = subprocess.Popen([*entry["ssh"], f"{entry.get('python', 'python3')} -B -"], stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     alarm = threading.Timer(QUIET, p.kill)
     alarm.start()

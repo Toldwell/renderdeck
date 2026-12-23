@@ -34,6 +34,7 @@ class Relay(unittest.TestCase):
                      "ssh": ["env", f"HOME={home}", f"BAKU_HOME={home}/.baku", "RENDERDECK_TOKEN=", "bash", "-c"]}
             with self.assertRaises(Enough):
                 relay.watch(entry, forward)
+            # Apple's Python caches bytecode in ~/Library unless it is started with -B.
             self.assertEqual(os.listdir(home), [])
         self.assertEqual(got, [{"machine": "Edit Bay 2", "app": "Baku", "jobs": []}])
 
