@@ -45,6 +45,7 @@ function Find-Python {
   return $null
 }
 
+$ProgressPreference = "SilentlyContinue"   # over SSH, progress bars arrive as pages of XML
 $py = Find-Python
 if (-not $py) {
   Write-Host "==> no usable python - installing a private one (no admin)"
@@ -122,25 +123,28 @@ else              { Write-Host "    DaVinci Resolve: not installed - skipping" }
 if (-not $haveAe -and -not $haveResolve) { throw "no supported program found" }
 
 function Register-Watcher($name, $script, $extra) {
-  # schtasks mangles /tr when the command contains quotes and spaces
-  # ("Invalid argument/option - Files\Python312\python.exe"), so the task
-  # launches ONE argument-free .cmd and the shim owns the quoting.
-  $cmd = Join-Path $Dest ("run-" + $name + ".cmd")
+  # pythonw, started by the task itself: python.exe or a .cmd in between leaves a console window
+  # open on the desktop.
   $exe = Join-Path $Dest ("watchers\" + $script)
+  $pyw = Join-Path (Split-Path $py) "pythonw.exe"
+  if (-not (Test-Path $pyw)) { $pyw = $py }
 
-  # Re-running the bootstrap used to orphan the existing pythonw watcher and
-  # then start another copy. Besides duplicate reports, every Resolve copy
-  # polled tasklist and multiplied its visible console flashes. Stop only the
-  # watcher for this exact installed script before replacing its task.
+  # Stop every copy of this exact script first, however it was started. Otherwise the old one keeps
+  # running the old code, and a second copy reports twice.
+  Stop-ScheduledTask -TaskName "Renderdeck$name" -EA SilentlyContinue
   $watcherPattern = [regex]::Escape($exe)
   Get-CimInstance Win32_Process |
-    Where-Object { $_.Name -eq "pythonw.exe" -and $_.CommandLine -match $watcherPattern } |
+    Where-Object { $_.Name -match '^pythonw?\.exe$' -and $_.CommandLine -match $watcherPattern } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -EA SilentlyContinue }
+  Start-Sleep -Milliseconds 500
 
-  $shim = @("@echo off", ('"' + $py + '" "' + $exe + '" ' + $extra))
-  Set-Content -Path $cmd -Value $shim -Encoding ASCII
-  schtasks /create /f /sc ONLOGON /ru $env:USERNAME /tn "Renderdeck$name" /tr $cmd | Out-Null
-  schtasks /run /tn "Renderdeck$name" | Out-Null
+  $user = "$env:USERDOMAIN\$env:USERNAME"
+  Register-ScheduledTask -Force -TaskName "Renderdeck$name" -ErrorAction Stop `
+    -Action (New-ScheduledTaskAction -Execute $pyw -Argument ('"' + $exe + '" ' + $extra).Trim()) `
+    -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user) `
+    -Principal (New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited) `
+    -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) | Out-Null
+  Start-ScheduledTask -TaskName "Renderdeck$name"
   Write-Host "    scheduled task: Renderdeck$name"
 }
 
