@@ -4,6 +4,7 @@ import contextlib
 import http.client
 import io
 import json
+import re
 import tempfile
 import threading
 import time
@@ -220,6 +221,17 @@ class Extras(unittest.TestCase):
         row = self.rows()["studio-a", "Agent"]
         self.assertEqual((row["online"], row["jobs"]), (False, []))
         self.assertEqual(self.server.state()["offline"], 1)
+
+    def test_pages_stay_clear_of_the_iphone_clock_and_home_bar(self) -> None:
+        """viewport-fit=cover draws under them, so a page that asks for it must pad every side."""
+        for page in ("dashboard.html", "panel.html"):
+            html = (Path(__file__).parents[1] / "server" / page).read_text(encoding="utf-8")
+            if "viewport-fit=cover" not in html:
+                continue
+            paddings = re.findall(r"padding:([^;}]*)", "".join(re.findall(r"(?m)^\s*body\s*{[^}]*}", html)))
+            self.assertEqual(len(paddings), 1, "a second body padding would drop the insets")
+            for side in ("top", "right", "bottom", "left"):
+                self.assertIn(f"env(safe-area-inset-{side}", paddings[0])
 
     def test_panel_and_access_over_http(self) -> None:
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), self.server.H)

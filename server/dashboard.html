@@ -19,7 +19,9 @@
 :root{--black:#000;--tile:#121212;--text:#F5F5F5;--dim:#8F8F8F;--track:#4D4D4D;--trouble:#FF9F0A}
 *{box-sizing:border-box;margin:0}
 [hidden]{display:none!important}
-body{background:var(--black);color:var(--text);font:600 15px/1.2 -apple-system,BlinkMacSystemFont,Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums;padding:16px;-webkit-font-smoothing:antialiased}
+body{background:var(--black);color:var(--text);font:600 15px/1.2 -apple-system,BlinkMacSystemFont,Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums;--pad:16px;padding:calc(var(--pad) + env(safe-area-inset-top,0px)) calc(var(--pad) + env(safe-area-inset-right,0px)) calc(var(--pad) + env(safe-area-inset-bottom,0px)) calc(var(--pad) + env(safe-area-inset-left,0px));-webkit-font-smoothing:antialiased}
+/* From the Home Screen the page runs under the iPhone's clock. Keep scrolled tiles out from behind it. */
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);background:var(--black);z-index:1}
 header{display:flex;align-items:center;gap:20px;padding:0 4px 12px}
 header h1{margin-right:auto;font-size:0;line-height:0}
 header img{height:26px;width:auto;display:block}
@@ -95,11 +97,12 @@ main{display:grid;grid-template-columns:repeat(12,1fr);gap:6px}
 .log .f{font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 @media(max-width:1000px){
+  .log li{grid-template-columns:76px 104px 1fr 116px 76px}
   .lead,.side,.half{grid-column:1/-1}
   .side.tall{grid-row:auto}
 }
 @media(max-width:640px){
-  body{padding:10px}
+  body{--pad:10px}
   header{padding:4px 4px 12px;gap:12px}
   header img{height:22px}
   header time{font-size:16px}
