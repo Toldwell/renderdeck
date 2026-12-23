@@ -49,6 +49,14 @@ main{display:grid;grid-template-columns:repeat(12,1fr);gap:6px}
 .bar i{height:100%;width:var(--p);background:var(--m);border-radius:calc(var(--h,12px)*.36);flex:none}
 .bar::after{content:"";flex:1;height:max(3px,calc(var(--h,12px)*.2));background:var(--track);border-radius:9px}
 .bar.full::after{content:none}
+/* Not measured: a short piece that sweeps along the line. When it's still, it sits in the middle,
+   where it can't be read as a percent. */
+.bar.unknown{position:relative;overflow:hidden}
+.bar.unknown i{position:absolute;left:0;width:22%;animation:sweep 2.4s linear infinite}
+.bar.still i{opacity:.4}
+.bar.unknown.still i,.old .bar.unknown i{left:39%;animation:none}
+@keyframes sweep{from{transform:translateX(-100%)}to{transform:translateX(455%)}}
+@media(prefers-reduced-motion:reduce){.bar.unknown i{left:39%;animation:none}}
 
 .lead{grid-column:span 7;grid-row:span 2;padding:20px 24px 22px}
 .lead.wide{grid-column:1/-1}
@@ -166,10 +174,13 @@ const paint = (n, machine) => { n.style.setProperty('--m', last.colors?.[machine
 const cap = (machine, text) => el('div', 'cap', bold(machine), el('span', '', text))
 const apps = j => j.parts.length || j.apps.length > 1 ? `${j.apps.slice(1).map(program).join(', ')}, agent job` : program(j.app)
 
-function bar(percent, name) {
-  const b = el('div', percent >= 100 ? 'bar full' : 'bar', percent ? el('i') : null)
-  b.style.setProperty('--p', `${Math.min(100, percent || 0)}%`)
-  if (percent != null) { b.role = 'progressbar'; b.ariaValueNow = Math.floor(percent); b.ariaLabel = name }
+function bar(j) {
+  const { percent, still } = barOf(j)
+  const b = el('div', `bar${percent == null ? ' unknown' : percent >= 100 ? ' full' : ''}${still ? ' still' : ''}`, percent === 0 ? null : el('i'))
+  b.role = 'progressbar'
+  b.ariaLabel = j.name
+  if (percent == null) b.firstChild.style.animationDelay = `-${Date.now() % 2400}ms`     // carries on where the last drawing was
+  else { b.style.setProperty('--p', `${Math.min(100, percent)}%`); b.ariaValueNow = Math.floor(percent) }
   return b
 }
 // The large slot: when it will be done, or how far along it is, or how long it has run. Never a guess.
@@ -203,7 +214,7 @@ function work(j, cls) {
   const t = paint(el('section', `tile work ${cls}`, cap(j.machine, apps(j)), el('div', 'name', j.name)), j.machine)
   if (cls.startsWith('lead')) t.append(el('div', 'when', el('p', 'at', label), slot, left && el('div', 'left', bold(left), ' left')))
   else t.append(el('p', 'at', label), slot)
-  t.append(bar(j.percent, j.name), facts(j, left))
+  t.append(bar(j), facts(j, left))
   for (const p of j.parts) t.append(el('p', 'note', `${program(p.app)}: ${p.name}${p.percent != null ? `, ${Math.floor(p.percent)}%` : ''}`))
   return t
 }
@@ -216,7 +227,7 @@ function queued(j, cls, jobs) {
 function stalled(j, cls) {
   const where = j.frames_total ? `, frame ${j.frames_done || 0} of ${j.frames_total}` : ''
   return paint(el('section', `tile trouble stalled ${cls}`, cap(j.machine, apps(j)), el('div', 'word', 'Stalled'),
-    el('p', 'note', j.name + where, el('br'), j.quiet_s ? `Nothing new for ${span(j.quiet_s)}` : 'It has stopped making progress'), bar(j.percent, j.name)), j.machine)
+    el('p', 'note', j.name + where, el('br'), j.quiet_s ? `Nothing new for ${span(j.quiet_s)}` : 'It has stopped making progress', j.elapsed_s && `, running for ${span(j.elapsed_s)}`), bar(j)), j.machine)
 }
 function failed(h, cls) {
   const t = paint(el('section', `tile trouble failed ${cls}`, cap(h.machine, program(h.app)), el('div', 'word', 'Failed'),
@@ -232,7 +243,7 @@ const WORDS = { failed: 'failed', cancelled: 'stopped', ended: 'ended' }
 function log(rows) {
   const today = rows.length && rows.every(h => h.ts >= midnight())
   return el('section', 'tile log', el('h2', '', today ? 'Finished today' : 'Finished'), el('ol', '', ...rows.map(h => paint(el('li', '',
-    el('span', '', when(h.ts)), el('span', 'who', h.machine), el('span', 'f', h.name),
+    el('span', '', when(h.ts)), el('span', 'who', h.machine), el('span', 'f', foldedName(h)),
     el('span', 'q app', program(h.app) + (WORDS[h.state] ? `, ${WORDS[h.state]}` : '') + (h.state === 'ended' && h.error ? `, ${h.error}` : '')), el('span', 'q', h.elapsed_s ? span(h.elapsed_s) : '')), h.machine))))
 }
 
@@ -271,7 +282,7 @@ function draw() {
     const n = make.length - side, k = i - side, over = n % 3
     tiles.push(f(k >= n - over ? (over === 1 ? 'third full-row' : 'third half') : 'third'))
   })
-  tiles.push(log(history.filter(h => !bad.includes(h)).slice(0, 25)))
+  tiles.push(log(foldHistory(history).filter(h => !bad.some(b => b.ts === h.ts && b.name === h.name)).slice(0, 25)))
   $('main').replaceChildren(...tiles)
   $('failed').hidden = !bad.length
   $('failed').textContent = `${bad.length} failed`

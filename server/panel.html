@@ -45,13 +45,17 @@
   .faint { color: var(--faint); }
   .bar { height: 4px; margin: 6px 0; border-radius: 2px; background: var(--track); overflow: hidden; }
   .bar i { display: block; height: 100%; border-radius: 2px; background: var(--fill); transition: width .16s ease-out; }
-  .bar.old i { background: var(--fill-old); }
+  .bar.still i { background: var(--fill-old); }
+  /* Not measured: a short piece that sweeps. When it's still, it sits in the middle, where it can't be read as a percent. */
+  .bar.unknown i { width: 30%; transition: none; animation: sweep 1.8s linear infinite; }
+  .bar.unknown.still i { margin: 0 auto; animation: none; }
+  @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
   .part { margin: 8px 0 0 8px; }
   .bad { color: var(--danger); overflow-wrap: anywhere; }
   .attention { color: var(--text); }
   .attention::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--attention); vertical-align: 1px; }
   .stale .job { opacity: .5; }
-  @media (prefers-reduced-motion: reduce) { .bar i { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .bar i { transition: none; } .bar.unknown i { margin: 0 auto; animation: none; } }
 </style>
 </head>
 <body>
@@ -77,16 +81,19 @@ const when = t => {
 const line = r => el('div', { attention: 'meta attention', bad: 'meta bad' }[r.tone] || `line meta ${r.tone}`,
   ...(r.tone === 'attention' || r.tone === 'bad' ? [r.left] : [el('span', '', r.left), r.right && el('span', 'right', r.right)]))
 function bar(c) {
-  const b = el('div', c.old ? 'bar old' : 'bar', el('i'))
-  b.firstChild.style.width = Math.min(100, c.percent) + '%'
+  const { percent, still } = c.bar, b = el('div', `bar${percent == null ? ' unknown' : ''}${still ? ' still' : ''}`, el('i'))
   b.role = 'progressbar'
-  b.ariaValueNow = Math.floor(c.percent)
+  if (percent == null) b.firstChild.style.animationDelay = `-${Date.now() % 1800}ms`     // carries on where the last drawing was
+  else {
+    b.firstChild.style.width = Math.min(100, percent) + '%'
+    b.ariaValueNow = Math.floor(percent)
+  }
   b.ariaLabel = c.name
   return b
 }
 const card = (c, cls = 'job') => el('div', cls,
   el('div', 'line', el('span', 'name', c.name), c.right && el('span', c.bad ? 'right bad' : 'right', c.right)),
-  c.percent != null ? bar(c) : null,
+  c.bar && bar(c),
   ...c.rows.map(line), ...c.parts.map(p => card(p, 'part')), ...c.after.map(line))
 const section = (title, cards, cls) => cards.length ? [el('div', 'head', title), ...cards.map(c => card(c, cls))] : []
 function draw() {
@@ -96,7 +103,7 @@ function draw() {
   $('alert').textContent = stale ? feedAlert(problem, freshAt ? age / 1000 : null) : ''
   $('updated').textContent = !freshAt ? 'Not connected' : stale ? 'Out of date' : 'Live'
   if (!last) return
-  const v = panelView(last, when)
+  const v = panelView(last, when, stale)
   $('main').replaceChildren(
     ...(v.running.length ? v.running.map(c => card(c, 'job live')) : [el('div', 'job faint', 'Nothing running')]),
     ...section('Up next', v.next, 'job live'),

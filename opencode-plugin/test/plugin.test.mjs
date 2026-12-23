@@ -32,7 +32,7 @@ function host({ url = "http://deck:8090", reply, disk = {} }) {
     })();
     h.stores = stores;
     const services = {
-        App: { PluginOptions: () => ({ url }), Route: () => h.route, VisibilityChanged: signal(), RouteChanged: signal() },
+        App: { ReducedMotion: () => !!h.calm, ReducedMotionChanged: signal(), PluginOptions: () => ({ url }), Route: () => h.route, VisibilityChanged: signal(), RouteChanged: signal() },
         Contracts: { Provide: (id, v) => { h.provided[id] = v; }, Use: (id) => ({ Get: () => h.provided[id] }) },
         Http: { FetchAsync: async (r) => { h.requests.push(r.url); return reply(); } },
         Layout: { Narrow: () => false, PanelState: () => h.panel, OpenPanel: () => { h.panel = "visible"; }, ClosePanel: () => { h.panel = "closed"; } },
@@ -57,6 +57,7 @@ function host({ url = "http://deck:8090", reply, disk = {} }) {
     h.poll = async () => { const t = h.timers.find((x) => x.s !== 4); t.cancel(); t.f(); await h.settle(); };
     h.wait = () => h.timers.find((x) => x.s !== 4).s;
     h.pill = () => h.slots.indicator.render()?.props ?? null;
+    h.bars = () => { const out = []; const walk = (n) => { if (n.kind === "progressBar" || n.props.key === "still") out.push([n.props.label, n.kind === "row" ? "still" : n.props.indeterminate ? "sweep" : n.props.value, n.props.opacity ?? 1]); n.kids.forEach(walk); }; walk(h.main.render({}, { sessionId: "s" })); return out; };
     h.text = () => { const out = []; const walk = (n) => { out.push(n.props.text); n.kids.forEach(walk); }; walk(h.main.render({}, { sessionId: "s" })); return out.filter(Boolean).join("|"); };
     return h;
 }
@@ -91,9 +92,50 @@ test("the indicator counts what is running and hides when nothing is", async () 
     state = feedOf([machine("A", "Agent", [job("Tidy")])]);
     await h.poll();
     assert.equal(h.pill().text, "1 running");
+    state = feedOf([...RENDERING, machine("C", "Agent", [job("Tidy")])]);
+    await h.poll();
+    assert.equal(h.pill().text, "3 rendering", "no average when one is unmeasured");
     state = feedOf([machine("A", "DaVinci Resolve", [job("Later", { state: "queued" })])]);
     await h.poll();
     assert.equal(h.pill(), null);
+});
+
+test("every running job has a bar, and only measured ones show an amount", async () => {
+    const jobs = [job("Measured", { percent: 40 }), job("None yet", { percent: 0 }), job("Unmeasured", { elapsed_s: 501 }), job("Stuck", { state: "stalled" }),
+        job("Stuck at 40", { state: "stalled", percent: 40 }), job("Old percent", { percent: 9, progress_age_s: 300 }), job("Paused", { stage: "Paused" }), job("Later", { state: "queued" })];
+    let reply = () => ok(feedOf([machine("A", "Agent", jobs), machine("B", "Agent", [job("Silent")], { age_s: 90 })]));
+    const h = host({ reply: () => reply() });
+    await h.settle();
+    const bars = () => Object.fromEntries(h.bars().map(([name, ...rest]) => [name, rest]));
+    assert.deepEqual(bars(), { "Measured": [40, 1], "None yet": [0, 1], "Unmeasured": ["sweep", 1], "Stuck": ["still", 0.5],
+        "Stuck at 40": [40, 0.5], "Old percent": [9, 0.5], "Paused": ["still", 0.5], "Silent": ["still", 0.5] });
+    assert.match(h.text(), /Unmeasured\|Running\|A, Agent\|8m 21s so far/);
+    h.calm = true;
+    assert.deepEqual(bars().Unmeasured, ["still", 1]);
+    h.calm = false;
+    reply = () => ({ ok: false, status: 0 });
+    await h.poll();
+    assert.deepEqual([bars().Unmeasured, bars().Measured], [["still", 0.5], [40, 0.5]], "nothing moves when the feed is out of date");
+});
+
+test("repeated successes share a line; failures and gaps don't", () => {
+    const { foldHistory, panelView } = require("../jobs.js");
+    const done = (ts, more) => ({ machine: "A", app: "Baku", name: "drive", state: "complete", elapsed_s: 10, ts, covered: false, ...more });
+    const lines = (history) => panelView({ machines: [], history }, String).recent.map((c) => c.name);
+    const elsewhere = (ts) => done(ts, { machine: "B", app: "Agent", name: "backup" });
+    const history = [done(1000), done(980), elsewhere(970), done(960)];
+    const before = structuredClone(history);
+    assert.deepEqual(lines(history), ["drive, 3 renders", "backup"]);
+    assert.deepEqual(history, before);
+    assert.match(panelView({ machines: [], history }, String).recent[0].rows[0].left, /took 30s in all/);
+    assert.deepEqual(lines([done(1000), done(980, { state: "failed" }), done(960, { state: "failed" }), done(940)]), ["drive", "drive", "drive", "drive"]);
+    assert.deepEqual(lines([done(1000), done(980, { state: "cancelled" }), done(960)]), ["drive", "drive", "drive"]);
+    assert.deepEqual(lines([done(1000), done(980, { name: "other" }), done(960)]), ["drive", "other", "drive"]);
+    assert.deepEqual(lines([done(1000), done(980, { machine: "C" }), done(960, { app: "Agent" })]), ["drive", "drive", "drive"]);
+    assert.deepEqual(lines([done(9000), done(1000)]), ["drive", "drive"], "hours apart");
+    assert.deepEqual(lines([elsewhere(1000), elsewhere(980)]), ["backup, 2 runs"]);
+    assert.deepEqual(lines(Array.from({ length: 25 }, (_, i) => done(9000 - i * 20))), ["drive, 25+ renders"], "the server sends no more than that");
+    assert.equal(foldHistory([]).length, 0);
 });
 
 const NOW = 1e6, DAY = 86400;

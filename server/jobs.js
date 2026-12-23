@@ -36,6 +36,39 @@ function liveJobs(machines) {
   return jobs.filter(j => j.app === 'Agent' || others.has(key(j.machine, j.id))).sort((a, b) => rank(a) - rank(b))
 }
 
+// Every running job has a bar. `percent` is null when nobody has measured the job: draw something
+// that can't be read as an amount. `still` means it may not be moving, so don't animate it.
+const LATE = 60       // seconds without a report before a machine's numbers stop counting as current
+const OLD = 60        // same, for a percent the reporter is only relaying
+const barOf = j => ({
+  percent: j.percent ?? null,
+  still: j.state === 'stalled' || j.stage === 'Paused' || j.age_s > LATE || j.progress_age_s > OLD,
+})
+
+// Successes in a row with the same name, on the same machine and from the same source, as one entry:
+// the newest, with `times` and the total time. Another machine's jobs in between don't matter.
+function foldHistory(history) {
+  const FULL = 25     // the server sends this many per source, so a longer run is cut off
+  const BREAK = 1800  // seconds of nothing between two that makes them separate runs
+  const out = [], open = new Map(), rows = new Map()
+  for (const h of history) {
+    const from = h.machine + '\n' + h.app, last = open.get(from)
+    rows.set(h.app, (rows.get(h.app) || 0) + 1)
+    if (last && last.state === 'complete' && h.state === 'complete' && last.name === h.name && last.since - h.ts < BREAK) {
+      last.times++
+      last.elapsed_s = (last.elapsed_s || 0) + (h.elapsed_s || 0)
+      last.since = h.ts - (h.elapsed_s || 0)
+      last.more = rows.get(h.app) >= FULL
+      continue
+    }
+    const entry = { ...h, times: 1, more: false, since: h.ts - (h.elapsed_s || 0) }
+    open.set(from, entry)
+    out.push(entry)
+  }
+  return out
+}
+const foldedName = h => h.times > 1 ? `${h.name}, ${h.times}${h.more ? '+' : ''} ${h.app === 'Agent' ? 'runs' : 'renders'}` : h.name
+
 const duration = s => {
   s = Math.max(0, Math.round(s))
   if (s >= 172800) return `${Math.floor(s / 86400)} days`
@@ -47,41 +80,42 @@ const duration = s => {
 const feedAlert = (problem, age) => (problem || 'The status feed has stopped updating.') +
   (age == null ? '' : ` Showing what was true ${duration(age)} ago.`)
 
-// The side panel's sections as plain data. `when` turns a time in seconds into words. A card is
-// { key, name, right, bad, percent, old, rows, parts, after }; a row is { left, right, tone }, with
-// tone '', 'faint', 'attention' or 'bad'.
-function panelView(state, when) {
-  const LATE = 60       // seconds without a report before a machine's numbers stop counting as current
-  const OLD = 60        // same, for a percent the reporter is only relaying
+// The side panel's sections as plain data. `when` turns a time in seconds into words, and `stale`
+// says the whole feed is out of date. A card is { key, name, right, bad, bar, rows, parts, after };
+// `bar` is null or { percent, still } (see barOf), and a row is { left, right, tone }, with tone '',
+// 'faint', 'attention' or 'bad'.
+function panelView(state, when, stale = false) {
   const DONE = { complete: 'Finished', failed: 'Failed', cancelled: 'Stopped' }
   const about = s => s < 60 ? 'under 1m' : s < 3600 ? `${Math.round(s / 60)}m` : duration(s)
   const row = (left, right = '', tone = '') => ({ left, right, tone })
-  const card = (key, name, rest) => ({ key, name, right: '', bad: false, percent: null, old: false, rows: [], parts: [], after: [], ...rest })
+  const card = (key, name, rest) => ({ key, name, right: '', bad: false, bar: null, rows: [], parts: [], after: [], ...rest })
 
   // Name and percent, bar, what it's doing and how long is left.
-  function work(j, name) {
+  function work(j, name, part) {
     const key = `${j.machine}/${j.app}/${j.id}`
     if (j.state === 'queued') return card(key, name, { rows: [row(status(j))] })
     const old = j.age_s > LATE || j.progress_age_s > OLD
     const doing = [status(j), j.detail, j.frames_total ? `${j.frames_done || 0} of ${j.frames_total} frames` : ''].filter(Boolean).join(', ')
-    const rows = [row(doing, !old && j.eta_s != null ? `est. ${about(j.eta_s)} left` : '')]
+    const left = !old && j.eta_s != null ? `est. ${about(j.eta_s)} left` : ''
+    const rows = [row(doing, left || (part && j.percent == null && j.elapsed_s ? `${duration(j.elapsed_s)} so far` : ''))]
+    const bar = barOf(j)
     if (j.state === 'stalled') rows.push(row('Looks stuck', '', 'attention'))
     if (j.progress_age_s > OLD) rows.push(row(`Progress last reported ${duration(j.progress_age_s)} ago`, '', 'attention'))
-    return card(key, name, { percent: j.percent ?? null, right: j.percent != null ? `${Math.floor(j.percent)}%` : '', old, rows })
+    return card(key, name, { bar: { ...bar, still: bar.still || stale }, right: j.percent != null ? `${Math.floor(j.percent)}%` : '', rows })
   }
   function live(j) {
     const c = work(j, j.name)
     c.rows.push(row(`${j.machine}, ${j.apps.map(source).join(' + ')}`, j.elapsed_s ? `${duration(j.elapsed_s)} so far` : '', 'faint'))
-    c.parts = j.parts.map(p => work(p, `${source(p.app)}: ${p.name}`))
+    c.parts = j.parts.map(p => work(p, `${source(p.app)}: ${p.name}`, true))
     if (j.age_s > LATE) c.after.push(row(`${j.machine} last reported ${duration(j.age_s)} ago`, '', 'attention'))
     else if (j.quiet_s > 60) c.after.push(row(`Last output ${duration(j.quiet_s)} ago`, '', 'faint'))
     return c
   }
   function done(j) {
     const failed = j.state === 'failed'
-    const rows = [row(`${j.machine}, ${source(j.app)}${j.elapsed_s ? `, took ${duration(j.elapsed_s)}` : ''}`, when(j.ts), 'faint')]
+    const rows = [row(`${j.machine}, ${source(j.app)}${j.elapsed_s ? `, took ${duration(j.elapsed_s)}${j.times > 1 ? ' in all' : ''}` : ''}`, when(j.ts), 'faint')]
     if (failed && j.error) rows.push(row(String(j.error).slice(0, 300), '', 'bad'))
-    return card(`${j.machine}/${j.app}/${j.name}/${j.ts}`, j.name, { right: DONE[j.state] || (j.error ? `Ended, ${j.error}` : 'Ended'), bad: failed, rows })
+    return card(`${j.machine}/${j.app}/${j.name}/${j.ts}`, foldedName(j), { right: DONE[j.state] || (j.error ? `Ended, ${j.error}` : 'Ended'), bad: failed, rows })
   }
   function offline(name) {
     const all = state.machines.filter(m => m.machine === name), off = all.filter(m => !m.online)
@@ -92,9 +126,9 @@ function panelView(state, when) {
   return {
     running: jobs.filter(j => j.state !== 'queued').map(live),
     next: jobs.filter(j => j.state === 'queued').map(live),
-    recent: state.history.filter(j => !j.covered).slice(0, 10).map(done),
+    recent: foldHistory(state.history.filter(j => !j.covered)).slice(0, 10).map(done),
     offline: [...new Set(state.machines.filter(m => !m.online).map(m => m.machine))].map(offline),
   }
 }
 
-if (typeof module === 'object') module.exports = { liveJobs, duration, feedAlert, panelView }
+if (typeof module === 'object') module.exports = { liveJobs, foldHistory, duration, feedAlert, panelView }

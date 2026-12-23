@@ -38,7 +38,12 @@ Restart the app after changing it.
 
 - **Open it** from the indicator, **+ > Renders** in the side panel, or `Show Renders` in the command
   palette (`/renders` in the composer). The pin keeps it at the window's right edge across sessions.
-- The indicator shows while something is running. With several jobs, the percent is their average.
+- The indicator shows while something is running. With several jobs, the percent is their average,
+  and it's left out if any of them is unmeasured.
+- A bar that fills is a real percent. A piece that sweeps means the job is running but nothing has
+  measured it; the time it has run is beside it. A dimmed bar that doesn't move is stuck, paused or out
+  of date. With reduced motion on, unmeasured jobs show a still piece in the middle.
+- The same job finishing several times in a row is one line under Recent, such as `drive, 6 renders`.
 - When a job fails its icon turns red, and it stays as `1 failed` if nothing is running, until you open
   the panel. Jobs that were stopped, or that ended without a clear result, don't count. There are no
   notifications or sounds.

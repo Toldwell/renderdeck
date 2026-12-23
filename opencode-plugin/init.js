@@ -12,6 +12,7 @@ const BEAT = 4;            // seconds between "a panel is showing" notes to app.
 const KEPT = 200;          // seen failures to remember; the server lists far fewer
 const SETUP = "https://github.com/Toldwell/renderdeck/tree/main/opencode-plugin#set-the-address";
 
+const BAR = Object.freeze({ w: "full", my: 3 });
 const META = Object.freeze({ size: 11, lineHeight: 16, tabular: true });
 const TONES = { "": "text-muted", faint: "text-faint", attention: "text-chrome", bad: "status-danger" };
 const clampWidth = (w) => Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(Number(w) || WIDTH)));
@@ -108,14 +109,20 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.text(r.left, META, { color: TONES[r.tone], wrap: true, grow: 1, minW: 0 }),
         r.right ? ui.text(r.right, META, { color: TONES[r.tone], noWrap: true, shrink: false }) : null,
     ]);
+    /** A percent fills from the left. An unmeasured job sweeps, or when it's still, sits in the middle. */
+    function bar(c) {
+        const { percent, still } = c.bar, opacity = still ? 0.5 : 1;
+        if (percent != null) return ui.progressBar({ ...BAR, key: "bar", value: Math.min(100, percent), max: 100, height: 4, tone: "neutral", label: c.name, opacity });
+        if (!still && !App.ReducedMotion()) return ui.progressBar({ ...BAR, key: "sweep", indeterminate: true, height: 4, tone: "neutral", label: c.name });
+        return ui.row({ ...BAR, key: "still", h: 4, radius: 2, justify: "center", fill: "surface-2", label: c.name, opacity },
+            [ui.box({ w: "30%", h: 4, radius: 2, fill: "icon-weak" })]);
+    }
     const card = (c, live, inset) => ui.col({ key: c.key, w: "full", px: inset ? 0 : 8, py: inset ? 0 : 6, pl: inset ? 16 : 8, gap: 3 }, [
         ui.row({ w: "full", gap: 8, align: "start" }, [
             ui.text(c.name, { size: 13, lineHeight: 16, color: live ? "text-chrome" : "text-muted", wrap: true, grow: 1, minW: 0 }),
             c.right ? ui.text(c.right, { size: 13, lineHeight: 16, color: c.bad ? "status-danger" : "text-muted", tabular: true, maxW: 170, shrink: false }) : null,
         ]),
-        c.percent != null
-            ? ui.progressBar({ value: Math.min(100, c.percent), max: 100, height: 4, tone: "neutral", label: c.name, w: "full", my: 3, opacity: c.old ? 0.5 : 1 })
-            : null,
+        c.bar && bar(c),
         ...c.rows.map(row),
         ...c.parts.map((p) => card(p, live, true)),
         ...c.after.map(row),
@@ -142,7 +149,7 @@ module.exports = plugin.defineWindow((ctx) => {
             ];
         } else if (!state) body = [];
         else {
-            const v = panelView(state, when);
+            const v = panelView(state, when, old);
             body = [
                 ...(v.running.length ? v.running.map((c) => card(c, true)) : [note("Nothing running")]),
                 ...section("Up next", v.next, true),
@@ -179,8 +186,8 @@ module.exports = plugin.defineWindow((ctx) => {
         const jobs = age() > GONE ? [] : liveJobs(state.machines).filter((j) => j.state !== "queued");
         const failed = showing() ? 0 : newFailures().length;
         if (!jobs.length && !failed) return null;
-        const known = jobs.filter((j) => j.percent != null);
-        const percent = known.length && !stale() ? `, ${Math.floor(known.reduce((n, j) => n + j.percent, 0) / known.length)}%` : "";
+        const known = jobs.length && jobs.every((j) => j.percent != null);     // an average of only some would mislead
+        const percent = known && !stale() ? `, ${Math.floor(jobs.reduce((n, j) => n + j.percent, 0) / jobs.length)}%` : "";
         const word = jobs.every((j) => j.app === "Agent" && j.apps.length === 1) ? "running" : "rendering";
         const failures = `${failed} failed`;
         const text = jobs.length ? `${jobs.length} ${word}${percent}` : failures;
@@ -275,6 +282,7 @@ module.exports = plugin.defineWindow((ctx) => {
         windowVisible = visible !== false;
         watch();
     });
+    App.ReducedMotionChanged.Connect(() => changed.Fire());
     App.RouteChanged.Connect(() => task.defer(watch));
     task.defer(watch);
 });
